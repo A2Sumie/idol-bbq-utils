@@ -238,3 +238,39 @@ test('merged-forward payloads are not history-reconcilable: ambiguous failures a
     expect(sendCalls).toBe(1)
     expect(forwarder.callsFor('get_group_msg_history')).toHaveLength(0)
 })
+
+test('2026-11-01 recurrence pin: a bridge copy landing after the old 80s window is adopted on a late reconcile check', async () => {
+    const deliveredText = '🔁 九州グルメのぼり（晚到投递不得重发）'
+    let sendCalls = 0
+    let historyCalls = 0
+    const forwarder = new StubQQForwarder(async (action) => {
+        if (action === 'send_group_msg') {
+            sendCalls += 1
+            throw timeoutError()
+        }
+        if (action === 'get_login_info') {
+            return loginEnvelope(3219117363)
+        }
+        if (action === 'get_group_msg_history') {
+            historyCalls += 1
+            if (historyCalls < 5) {
+                // delivered late: invisible to the old 4-check (80s) window
+                return historyEnvelope([])
+            }
+            return historyEnvelope([
+                {
+                    message_id: -1606861175,
+                    time: Math.floor(Date.now() / 1000),
+                    sender: { user_id: 3219117363 },
+                    message: [textSegment(deliveredText)],
+                },
+            ])
+        }
+        throw new Error(`unexpected action ${action}`)
+    })
+
+    const res = await forwarder.sendWithPayload([textSegment(deliveredText)])
+    expect(sendCalls).toBe(1)
+    expect(res.data.data.message_id).toBe('-1606861175')
+    expect(historyCalls).toBeGreaterThanOrEqual(5)
+})

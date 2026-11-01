@@ -44,11 +44,13 @@ const QQ_REQUEST_TIMEOUT_MS = 60_000
  * the bridge's message history before any re-send. SnowLuma acks a send only
  * after delivery, so a client timeout routinely accompanies a delivered
  * message; observed ack latency under media load reached ~30s with the message
- * landing up to ~38s after the request started (2026-10-15 incident). The
- * reconcile schedule below keeps looking well past that window before it
- * concludes the message never landed and allows one bounded re-send.
+ * landing up to ~38s after the request started (2026-10-15 incident), and by
+ * 2026-11-01 deliveries were still landing beyond the original 80s reconcile
+ * window (repeated QQ group messages). The schedule now keeps looking out to
+ * ~115s past the request start before it concludes the message never landed
+ * and allows one bounded re-send.
  */
-const QQ_AMBIGUOUS_RECONCILE_DELAYS_MS = [3_000, 12_000, 20_000]
+const QQ_AMBIGUOUS_RECONCILE_DELAYS_MS = [3_000, 12_000, 20_000, 35_000, 55_000]
 
 /** Match window for the bridge history copy: request start minus this slack. */
 const QQ_RECONCILE_MATCH_SLACK_MS = 20_000
@@ -259,7 +261,7 @@ class QQForwarder extends Forwarder {
             }
         }
         this.log?.warn(
-            `ambiguous ${options.context} failure reconciled as NOT delivered after ${QQ_AMBIGUOUS_RECONCILE_DELAYS_MS.length} history checks: ${options.detail}; allowing one bounded resend`,
+            `ambiguous ${options.context} failure reconciled as NOT delivered after ${QQ_AMBIGUOUS_RECONCILE_DELAYS_MS.length + 1} history checks: ${options.detail}; allowing one bounded resend`,
         )
         throw error
     }
