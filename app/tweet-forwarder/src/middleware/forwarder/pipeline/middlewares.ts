@@ -13,6 +13,7 @@ import type { Article } from '@/db'
 import dayjs, { type ManipulateType } from 'dayjs'
 
 const BLOCK_RULE_PENDING_COMMITS_KEY = 'block_rule_pending_commits'
+const DATE_ONLY_OFFICIAL_BLOG_BLOCK_SECONDS = 48 * 3600
 
 type BlockRuleCommit = {
     cacheKey: string
@@ -36,11 +37,22 @@ function parseDurationSeconds(value: string, fallbackSeconds: number) {
     return Number.isFinite(seconds) && seconds > 0 ? seconds : fallbackSeconds
 }
 
+function isDateOnlyOfficialBlog(article: ForwarderContext['article']) {
+    if (article?.platform !== Platform.Website) {
+        return false
+    }
+    const data = article.extra?.data as any
+    return (
+        (data?.feed === 'official-blog' || article.u_id === '22/7:official-blog') &&
+        data?.time_source === 'estimated_publish'
+    )
+}
+
 export class TimeFilterMiddleware implements ForwarderMiddleware {
     readonly name = 'TimeFilter'
 
     async process(context: ForwarderContext, next: () => Promise<void>): Promise<boolean> {
-        const { timestamp, config } = context
+        const { timestamp, config, article } = context
         const { block_until } = config
 
         if (!timestamp) {
@@ -48,7 +60,14 @@ export class TimeFilterMiddleware implements ForwarderMiddleware {
             return true
         }
 
-        const block_until_date = getSubtractTime(dayjs().unix(), block_until || '30m')
+        let effectiveBlockUntil = block_until || '30m'
+        if (
+            isDateOnlyOfficialBlog(article) &&
+            parseDurationSeconds(effectiveBlockUntil, 30 * 60) < DATE_ONLY_OFFICIAL_BLOG_BLOCK_SECONDS
+        ) {
+            effectiveBlockUntil = '48h'
+        }
+        const block_until_date = getSubtractTime(dayjs().unix(), effectiveBlockUntil)
 
         if (timestamp < block_until_date) {
             context.abortReason = `blocked: can not send before ${formatTime(block_until_date)}`

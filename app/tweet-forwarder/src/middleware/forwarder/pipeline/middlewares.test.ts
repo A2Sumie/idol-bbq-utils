@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import { Platform } from '@idol-bbq-utils/spider/types'
-import { TextChunkMiddleware } from './middlewares'
+import dayjs from 'dayjs'
+import { TextChunkMiddleware, TimeFilterMiddleware } from './middlewares'
 import type { ForwarderContext } from './types'
 
 function buildContext(article: any, text: string): ForwarderContext {
@@ -14,6 +15,60 @@ function buildContext(article: any, text: string): ForwarderContext {
         aborted: false,
     }
 }
+
+test('TimeFilterMiddleware allows date-only official blogs for 48 hours', async () => {
+    const article = {
+        created_at: dayjs().subtract(40, 'hour').unix(),
+        u_id: '22/7:official-blog',
+        platform: Platform.Website,
+        extra: { data: { feed: 'official-blog', time_source: 'estimated_publish' } },
+    }
+    const context = buildContext(article, 'blog')
+    context.config = { block_until: '32h' } as any
+    let nextCalled = false
+
+    const allowed = await new TimeFilterMiddleware().process(context, async () => {
+        nextCalled = true
+    })
+
+    expect(allowed).toBe(true)
+    expect(nextCalled).toBe(true)
+})
+
+test('TimeFilterMiddleware still blocks date-only official blogs after 48 hours', async () => {
+    const article = {
+        created_at: dayjs().subtract(49, 'hour').unix(),
+        u_id: '22/7:official-blog',
+        platform: Platform.Website,
+        extra: { data: { feed: 'official-blog', time_source: 'estimated_publish' } },
+    }
+    const context = buildContext(article, 'blog')
+    context.config = { block_until: '32h' } as any
+    let nextCalled = false
+
+    const allowed = await new TimeFilterMiddleware().process(context, async () => {
+        nextCalled = true
+    })
+
+    expect(allowed).toBe(false)
+    expect(nextCalled).toBe(false)
+    expect(context.abortReason).toContain('blocked:')
+})
+
+test('TimeFilterMiddleware keeps the configured window for other content', async () => {
+    const article = {
+        created_at: dayjs().subtract(40, 'hour').unix(),
+        u_id: '22/7:official-news',
+        platform: Platform.Website,
+        extra: { data: { feed: 'official-news', time_source: 'explicit' } },
+    }
+    const context = buildContext(article, 'news')
+    context.config = { block_until: '32h' } as any
+
+    const allowed = await new TimeFilterMiddleware().process(context, async () => {})
+
+    expect(allowed).toBe(false)
+})
 
 test('TextChunkMiddleware keeps website author and crawl time when a long blog is truncated', async () => {
     const article = {

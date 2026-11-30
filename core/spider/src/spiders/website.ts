@@ -712,8 +712,18 @@ function resolveWebsiteArticleTime(
         if (parsed.isSame(crawledAt, 'day')) {
             const effective = fallbackSource === 'estimated_publish' ? roundToNearbyHour(crawledAt) : crawledAt
             return {
-                createdAt: effective.unix(),
+                createdAt: Math.min(effective.unix(), crawledAt.unix()),
                 source: fallbackSource,
+                dateText: raw || null,
+                crawledAt: crawledAt.unix(),
+            }
+        }
+
+        if (fallbackSource === 'crawl_observed') {
+            const estimatedPublish = parsed.hour(23).minute(59).second(0).millisecond(0)
+            return {
+                createdAt: Math.min(estimatedPublish.unix(), crawledAt.unix()),
+                source: 'estimated_publish',
                 dateText: raw || null,
                 crawledAt: crawledAt.unix(),
             }

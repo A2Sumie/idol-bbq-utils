@@ -512,6 +512,43 @@ describe('buildWebsiteArticle', () => {
         expect(article.created_at).toBeLessThanOrEqual(after)
     })
 
+    test('marks past-day date-only blogs at 23:59 without future timestamps', () => {
+        const before = dayjs().unix()
+        const yesterday = dayjs().subtract(1, 'day').format('YYYY.MM.DD')
+        const article = buildWebsiteArticle(
+            {
+                feed: 'official-blog',
+                u_id: '22/7:official-blog',
+                label: '22/7 Official Blog',
+            },
+            'https://nanabunnonijyuuni-mobile.com/s/n110/diary/detail/456498',
+            {
+                detailUrl: 'https://nanabunnonijyuuni-mobile.com/s/n110/diary/detail/456498',
+                title: 'Blog Title',
+                dateText: yesterday,
+                summary: null,
+                member: 'Member Name',
+                thumbnail: null,
+            },
+            {
+                title: 'Blog Title',
+                dateText: yesterday,
+                bodyText: 'Blog Body',
+                bodyHtml: '<p>Blog Body</p>',
+                member: 'Member Name',
+                media: [],
+            },
+        )
+        const after = dayjs().unix()
+
+        expect(article.extra?.data?.time_source).toBe('estimated_publish')
+        expect(article.extra?.data?.date_text).toBe(yesterday)
+        expect(article.created_at).toBe(dayjs(yesterday).hour(23).minute(59).second(0).unix())
+        expect(article.created_at).toBeLessThanOrEqual(before)
+        expect(article.extra?.data?.crawled_at).toBeGreaterThanOrEqual(before)
+        expect(article.extra?.data?.crawled_at).toBeLessThanOrEqual(after)
+    })
+
     test('preserves explicit time from website date text', () => {
         const article = buildWebsiteArticle(
             radioConfig,
