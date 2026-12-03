@@ -176,6 +176,59 @@ function getCookieString(cookies: Array<CookieData>): string {
         .join(';')
 }
 
+/**
+ * Build an RFC 6265 Cookie header for a specific target hostname.
+ * Filters expired rows, enforces host-only vs leading-dot domain matching,
+ * and deduplicates by cookie name (most specific matching domain wins, e.g.
+ * host-only `www.tiktok.com` overrides `.tiktok.com`).
+ */
+function buildCookieHeaderForHost(
+    cookies: Array<CookieData>,
+    hostname: string,
+    options: { now?: number } = {},
+): string {
+    const host = String(hostname || '')
+        .trim()
+        .toLowerCase()
+    const now = options.now ?? Math.floor(Date.now() / 1000)
+    const selected = new Map<string, { value: string; specificity: number }>()
+
+    for (const cookie of cookies) {
+        const name = String(cookie?.name || '').trim()
+        const value = String(cookie?.value ?? '').trim()
+        if (!name || !value) {
+            continue
+        }
+        if (isExpiredCookie(cookie.expires, now)) {
+            continue
+        }
+        const rawDomain = String(cookie.domain || '')
+            .trim()
+            .toLowerCase()
+        let specificity = 0
+        if (rawDomain && host) {
+            const isDomainCookie = rawDomain.startsWith('.')
+            const bare = isDomainCookie ? rawDomain.slice(1) : rawDomain
+            if (!bare) {
+                continue
+            }
+            const matched = isDomainCookie ? host === bare || host.endsWith(`.${bare}`) : host === bare
+            if (!matched) {
+                continue
+            }
+            specificity = bare.length + (isDomainCookie ? 0 : 1000)
+        }
+        const prev = selected.get(name)
+        if (!prev || specificity >= prev.specificity) {
+            selected.set(name, { value, specificity })
+        }
+    }
+
+    return Array.from(selected.entries())
+        .map(([name, entry]) => `${name}=${entry.value}`)
+        .join('; ')
+}
+
 class SimpleExpiringCache {
     cache: Map<string, any>
     constructor() {
@@ -219,7 +272,13 @@ class SimpleExpiringCache {
     }
 }
 
-export { parseNetscapeCookieToPuppeteerCookie, auditNetscapeCookieFile, getCookieString, SimpleExpiringCache }
+export {
+    parseNetscapeCookieToPuppeteerCookie,
+    auditNetscapeCookieFile,
+    getCookieString,
+    buildCookieHeaderForHost,
+    SimpleExpiringCache,
+}
 export type { NetscapeCookieFileAudit }
 export * from './http'
 export * from './browser'

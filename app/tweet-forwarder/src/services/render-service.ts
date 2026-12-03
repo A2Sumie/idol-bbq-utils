@@ -12,7 +12,7 @@ import {
     downloadStreamingMediaFile,
     isDownloadableStreamingMediaUrl,
 } from '@/middleware/media'
-import { parseNetscapeCookieToPuppeteerCookie } from '@idol-bbq-utils/spider'
+import { buildCookieHeaderForHost, parseNetscapeCookieToPuppeteerCookie } from '@idol-bbq-utils/spider'
 import { isInstagramMediaUrlExpired, normalizeInstagramMediaUrlForCache } from '@idol-bbq-utils/spider'
 import {
     articleToText,
@@ -208,22 +208,8 @@ export class RenderService {
         }
         try {
             const hostname = new URL(url).hostname.toLowerCase()
-            const now = Math.floor(Date.now() / 1000)
-            const pairs = parseNetscapeCookieToPuppeteerCookie(cookieFile)
-                .filter((cookie) => {
-                    if (!cookie.name || !cookie.value) {
-                        return false
-                    }
-                    if (typeof cookie.expires === 'number' && cookie.expires > 0 && cookie.expires < now) {
-                        return false
-                    }
-                    const domain = String(cookie.domain || '')
-                        .replace(/^\./, '')
-                        .toLowerCase()
-                    return Boolean(domain) && (hostname === domain || hostname.endsWith(`.${domain}`))
-                })
-                .map((cookie) => `${cookie.name}=${cookie.value}`)
-            return pairs.length > 0 ? pairs.join('; ') : null
+            const header = buildCookieHeaderForHost(parseNetscapeCookieToPuppeteerCookie(cookieFile), hostname)
+            return header || null
         } catch (error) {
             this.log?.warn(`Failed to read cookie jar for direct media download ${cookieFile}: ${error}`)
             return null

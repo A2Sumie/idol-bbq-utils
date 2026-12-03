@@ -4,7 +4,7 @@ import { BaseSpider, waitForResponse } from './base'
 import { Page } from 'puppeteer-core'
 
 import { JSONPath } from 'jsonpath-plus'
-import { getCookieString, HTTPClient, SimpleExpiringCache } from '@/utils'
+import { buildCookieHeaderForHost, HTTPClient, SimpleExpiringCache, UserAgent } from '@/utils'
 
 const TIKTOK_HTTP_TIMEOUT_MS = 15000
 const TIKTOK_BROWSER_HYDRATE_ATTEMPTS = 3
@@ -12,6 +12,10 @@ const TIKTOK_BROWSER_HYDRATE_POLL_MS = 5000
 const TIKTOK_HYDRATE_BACKOFF_MS = [5000, 12000, 30000]
 const TIKTOK_SECUID_CACHE_TTL_S = 6 * 60 * 60
 const TIKTOK_INVALID_HANDLE_CACHE_TTL_S = 24 * 60 * 60
+const TIKTOK_CREATOR_TRANSIENT_STATUS_CODES = new Set([10102])
+const TIKTOK_CREATOR_RETRY_DELAY_MS = 1000
+const DEFAULT_DOWNLOAD_WEBPAGE = HTTPClient.download_webpage
+const DEFAULT_DOWNLOAD_WEBPAGE_CURL = HTTPClient.download_webpage_curl
 
 class TiktokInvalidHandleError extends Error {
     readonly code = 'tiktok_invalid_handle'
@@ -68,7 +72,8 @@ class TiktokSpider extends BaseSpider {
         const _url = `${this.BASE_URL}@${id}`
         const videoUrl = videoId ? `${_url}/video/${videoId}/` : null
         const cookieString =
-            config.cookieString || (page ? getCookieString(await page.browserContext().cookies()) : undefined)
+            config.cookieString ||
+            (page ? buildCookieHeaderForHost(await page.browserContext().cookies(), 'www.tiktok.com') || undefined : undefined)
         const { task_type } = config
         if (task_type === 'article') {
             this.log?.info(videoUrl ? 'Trying to grab video.' : 'Trying to grab posts.')
@@ -130,6 +135,7 @@ namespace TiktokApiJsonParser {
 
     function buildHeaders(url: string, cookieString?: string): Record<string, string> {
         const headers: Record<string, string> = {
+            'user-agent': UserAgent.LINUX_CHROME,
             'accept-language': 'en-US,en;q=0.9',
             referer: url,
         }
@@ -137,6 +143,72 @@ namespace TiktokApiJsonParser {
             headers.cookie = cookieString
         }
         return headers
+    }
+
+    function shouldUseCurlTransport(): boolean {
+        return (
+            HTTPClient.download_webpage_curl !== DEFAULT_DOWNLOAD_WEBPAGE_CURL ||
+            HTTPClient.download_webpage === DEFAULT_DOWNLOAD_WEBPAGE
+        )
+    }
+
+    async function fetchTikTok(
+        url: string,
+        headers: Record<string, string>,
+        options: { timeout?: number; throwOnError?: boolean } = {},
+    ): Promise<Response> {
+        const requestOptions = {
+            timeout: options.timeout ?? TIKTOK_HTTP_TIMEOUT_MS,
+            throwOnError: options.throwOnError,
+        }
+        if (shouldUseCurlTransport()) {
+            return HTTPClient.download_webpage_curl(url, headers, requestOptions)
+        }
+        return HTTPClient.download_webpage(url, headers, requestOptions)
+    }
+
+    type TikTokUserRoomMeta = {
+        secUid: string | null
+        uniqueId: string
+        nickname: string
+        followerCount: number | null
+    }
+
+    export async function resolveUserRoomMeta(
+        handle: string,
+        refererUrl: string,
+        cookieString?: string,
+    ): Promise<TikTokUserRoomMeta | null> {
+        const cleanHandle = normalizeHandle(handle)
+        if (!cleanHandle || !shouldUseCurlTransport()) {
+            return null
+        }
+        try {
+            const apiUrl = `https://www.tiktok.com/api-live/user/room/?aid=1988&sourceType=54&uniqueId=${encodeURIComponent(cleanHandle)}`
+            const res = await HTTPClient.download_webpage_curl(apiUrl, buildHeaders(refererUrl, cookieString), {
+                timeout: TIKTOK_HTTP_TIMEOUT_MS,
+                throwOnError: false,
+            })
+            if (res.status !== 200) {
+                return null
+            }
+            const json: any = await res.json()
+            if (json?.statusCode !== 0 || !json?.data?.user) {
+                return null
+            }
+            const user = json.data.user
+            const rawFollowers = json.data?.stats?.followerCount
+            const followerCount =
+                typeof rawFollowers === 'number' && Number.isFinite(rawFollowers) ? rawFollowers : null
+            return {
+                secUid: typeof user.secUid === 'string' && user.secUid.trim() ? user.secUid.trim() : null,
+                uniqueId: String(user.uniqueId || cleanHandle),
+                nickname: String(user.nickname || user.uniqueId || cleanHandle),
+                followerCount,
+            }
+        } catch {
+            return null
+        }
     }
 
     function extractUniversalData(text: string): string | null {
@@ -205,7 +277,7 @@ namespace TiktokApiJsonParser {
             } catch (browserError) {
                 try {
                     const headers = buildHeaders(url, cookieString)
-                    const webpage = await HTTPClient.download_webpage(url, headers, { timeout: TIKTOK_HTTP_TIMEOUT_MS })
+                    const webpage = await fetchTikTok(url, headers, { timeout: TIKTOK_HTTP_TIMEOUT_MS })
                     const content = extractUniversalData(await webpage.text())
                     if (content) {
                         return content
@@ -216,7 +288,7 @@ namespace TiktokApiJsonParser {
         }
 
         const headers = buildHeaders(url, cookieString)
-        const webpage = await HTTPClient.download_webpage(url, headers, { timeout: TIKTOK_HTTP_TIMEOUT_MS })
+        const webpage = await fetchTikTok(url, headers, { timeout: TIKTOK_HTTP_TIMEOUT_MS })
         const text = await webpage.text()
         const content = extractUniversalData(text)
         if (content) {
@@ -224,6 +296,64 @@ namespace TiktokApiJsonParser {
         }
 
         throw new Error('Cannot find user data (fetch blocked, no browser fallback available)')
+    }
+
+    function normalizeMediaUrl(url: string): string {
+        return url.replaceAll('\\u0026', '&')
+    }
+
+    function extractAllUrls(value: any): string[] {
+        if (!value) {
+            return []
+        }
+        if (typeof value === 'string') {
+            return value.trim() ? [normalizeMediaUrl(value)] : []
+        }
+        if (Array.isArray(value)) {
+            const strings = value
+                .filter((item): item is string => typeof item === 'string' && Boolean(item.trim()))
+                .map(normalizeMediaUrl)
+            const aweme = strings.filter((item) => item.includes('aweme/v1/play'))
+            const rest = strings.filter((item) => !item.includes('aweme/v1/play'))
+            return Array.from(new Set([...aweme, ...rest]))
+        }
+        return extractAllUrls(
+            value.UrlList ||
+                value.url_list ||
+                value.PlayAddr?.UrlList ||
+                value.playAddr?.url_list ||
+                value.Data ||
+                value.src,
+        )
+    }
+
+    function rankBitrateEntries(bitrateInfo: Array<any>): Array<{ entry: any; url: string }> {
+        const scored = bitrateInfo
+            .map((entry) => {
+                const playAddr = entry?.PlayAddr || entry?.playAddr
+                const urls = extractAllUrls(playAddr)
+                const primaryUrl = urls[0]
+                if (!primaryUrl) {
+                    return null
+                }
+                const width = Number(playAddr?.Width || playAddr?.width || 0)
+                const height = Number(playAddr?.Height || playAddr?.height || 0)
+                const pixels = width > 0 && height > 0 ? width * height : 0
+                const codec = String(entry?.CodecType || entry?.codecType || '').toLowerCase()
+                const isH264 = codec.includes('h264') || codec.includes('avc') ? 1 : 0
+                const hasAwemePlay = urls.some((u) => u.includes('aweme/v1/play')) ? 1 : 0
+                const bitrate = Number(entry?.Bitrate || entry?.bitrate || 0)
+                return { entry, url: primaryUrl, hasAwemePlay, pixels, isH264, bitrate }
+            })
+            .filter((item): item is NonNullable<typeof item> => item !== null)
+
+        scored.sort((a, b) => {
+            if (b.hasAwemePlay !== a.hasAwemePlay) return b.hasAwemePlay - a.hasAwemePlay
+            if (b.pixels !== a.pixels) return b.pixels - a.pixels
+            if (b.isH264 !== a.isH264) return b.isH264 - a.isH264
+            return b.bitrate - a.bitrate
+        })
+        return scored.map(({ entry, url }) => ({ entry, url }))
     }
 
     function mediaParser(item: any): Array<GenericMediaInfo> {
@@ -240,7 +370,7 @@ namespace TiktokApiJsonParser {
             }
             arr.push({
                 type,
-                url: url.replaceAll('\\u0026', '&'),
+                url: normalizeMediaUrl(url),
             })
         }
 
@@ -249,14 +379,34 @@ namespace TiktokApiJsonParser {
         pushMedia('video_thumbnail', video.originCover)
         pushMedia('video_thumbnail', video.dynamicCover)
 
-        // Prefer the best playable address, but never fail the whole post if bitrate metadata is missing.
+        // Emit a single video asset with ordered fallback_urls: highest-resolution
+        // aweme/v1/play bitrateInfo first, then lower bitrateInfo tiers, then
+        // playAddr / downloadAddr so direct-CDN 403s fall back cleanly without
+        // downloading duplicate videos or emitting spurious error logs per post.
         const bitrateInfo = Array.isArray(video.bitrateInfo) ? [...video.bitrateInfo] : []
-        const bestBitrate = bitrateInfo.sort(
-            (a: any, b: any) => (b?.Bitrate || b?.bitrate || 0) - (a?.Bitrate || a?.bitrate || 0),
-        )[0]
-        pushMedia('video', bestBitrate?.PlayAddr || bestBitrate?.playAddr)
-        pushMedia('video', video.playAddr)
-        pushMedia('video', video.downloadAddr)
+        const videoUrls: string[] = []
+        const pushVideoCandidate = (url: string | null | undefined) => {
+            if (!url) return
+            const normalized = normalizeMediaUrl(url)
+            if (normalized && !videoUrls.includes(normalized)) {
+                videoUrls.push(normalized)
+            }
+        }
+        for (const ranked of rankBitrateEntries(bitrateInfo)) {
+            pushVideoCandidate(ranked.url)
+        }
+        pushVideoCandidate(pickUrl(video.playAddr))
+        pushVideoCandidate(pickUrl(video.downloadAddr))
+        if (videoUrls.length > 0) {
+            const videoMedia: GenericMediaInfo = {
+                type: 'video',
+                url: videoUrls[0]!,
+            }
+            if (videoUrls.length > 1) {
+                videoMedia.fallback_urls = videoUrls.slice(1)
+            }
+            arr.push(videoMedia)
+        }
 
         const dedup = new Map<string, GenericMediaInfo>()
         for (const media of arr) {
@@ -455,16 +605,24 @@ namespace TiktokApiJsonParser {
 
         let rejectedSecUid: string | null = null
         let lastApiError: unknown = null
-        // API-first: with a cached secUid the whole crawl is a single unsigned API
-        // request (mirrors yt-dlp's tiktok extractor); the heavy browser navigation
-        // is reserved for secUid resolution and API-rejection fallback. A recent
-        // rejection skips the doomed first call entirely.
-        if (cachedSecUid && !apiRejectedRecently) {
-            const api = await callCreatorApi(String(cachedSecUid), url, device_id, random_hex7, cookieString)
+        // API-first: resolve secUid via zero-WAF /api-live/user/room when not yet
+        // cached (note: accounts without live room metadata return 19881007, which
+        // simply falls through to browser hydration without marking invalid_handle),
+        // then query creator/item_list directly so normal polls skip browser navigation.
+        let activeSecUid = cachedSecUid ? String(cachedSecUid) : null
+        if (!activeSecUid && !apiRejectedRecently && handle && (cookieString?.trim() || !page)) {
+            const meta = await resolveUserRoomMeta(handle, url, cookieString)
+            if (meta?.secUid) {
+                activeSecUid = meta.secUid
+                cache?.set(secUidKey, activeSecUid, TIKTOK_SECUID_CACHE_TTL_S)
+            }
+        }
+        if (activeSecUid && !apiRejectedRecently) {
+            const api = await callCreatorApi(activeSecUid, url, device_id, random_hex7, cookieString)
             if (api.ok) {
                 return api.posts
             }
-            rejectedSecUid = String(cachedSecUid)
+            rejectedSecUid = activeSecUid
             lastApiError = api.error
         }
 
@@ -596,28 +754,42 @@ namespace TiktokApiJsonParser {
         random_hex7: string,
         cookieString?: string,
     ): Promise<{ ok: true; posts: Array<GenericArticle<Platform.TikTok>> } | { ok: false; error: unknown }> {
-        try {
-            const query_obj = _build_web_query(secUid, 0, device_id, random_hex7)
-            // @ts-ignore
-            const query = new URLSearchParams(query_obj)
-            const res = await HTTPClient.download_webpage(
-                `${_API_BASE_URL}?${query.toString()}`,
-                buildHeaders(url, cookieString),
-                { timeout: TIKTOK_HTTP_TIMEOUT_MS },
-            )
-            const json = await res.json()
-            if (Array.isArray(json?.itemList)) {
-                return { ok: true, posts: postsParser(json) }
-            }
-            return {
-                ok: false,
-                error: new Error(
+        const query_obj = _build_web_query(secUid, 0, device_id, random_hex7)
+        // @ts-ignore
+        const query = new URLSearchParams(query_obj)
+        const requestUrl = `${_API_BASE_URL}?${query.toString()}`
+        const headers = buildHeaders(url, cookieString)
+        const maxAttempts = shouldUseCurlTransport() ? 2 : 1
+        let lastError: unknown = null
+
+        for (let attempt = 0; attempt < maxAttempts; attempt++) {
+            try {
+                const res = await fetchTikTok(requestUrl, headers, { timeout: TIKTOK_HTTP_TIMEOUT_MS })
+                const json: any = await res.json()
+                if (Array.isArray(json?.itemList)) {
+                    return { ok: true, posts: postsParser(json) }
+                }
+                const statusCode = Number(json?.statusCode)
+                lastError = new Error(
                     `TikTok creator API returned no itemList (statusCode=${json?.statusCode ?? 'unknown'}); the unsigned API likely rejected the request`,
-                ),
+                )
+                if (attempt + 1 < maxAttempts && TIKTOK_CREATOR_TRANSIENT_STATUS_CODES.has(statusCode)) {
+                    const retryDelay =
+                        HTTPClient.download_webpage_curl !== DEFAULT_DOWNLOAD_WEBPAGE_CURL
+                            ? 0
+                            : TIKTOK_CREATOR_RETRY_DELAY_MS
+                    if (retryDelay > 0) {
+                        await new Promise((resolve) => setTimeout(resolve, retryDelay))
+                    }
+                    continue
+                }
+                return { ok: false, error: lastError }
+            } catch (error) {
+                lastError = error
+                return { ok: false, error }
             }
-        } catch (error) {
-            return { ok: false, error }
         }
+        return { ok: false, error: lastError }
     }
 
     function hasPlayableVideo(articles: Array<GenericArticle<Platform.TikTok>>): boolean {
@@ -635,7 +807,7 @@ namespace TiktokApiJsonParser {
             return []
         }
         const oembedUrl = `https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`
-        const response = await HTTPClient.download_webpage(oembedUrl, buildHeaders(url, cookieString), {
+        const response = await fetchTikTok(oembedUrl, buildHeaders(url, cookieString), {
             timeout: TIKTOK_HTTP_TIMEOUT_MS,
         })
         const metadata = await response.json()
@@ -727,6 +899,18 @@ namespace TiktokApiJsonParser {
         page?: Page,
         cookieString?: string,
     ): Promise<GenericFollows> {
+        const handle = url.match(/\/\@([^/?]+)/)?.[1] || ''
+        if (handle) {
+            const meta = await resolveUserRoomMeta(handle, url, cookieString)
+            if (meta && meta.followerCount !== null) {
+                return {
+                    followers: meta.followerCount,
+                    platform: Platform.TikTok,
+                    username: meta.nickname,
+                    u_id: meta.uniqueId,
+                }
+            }
+        }
         const content = await loadUniversalData(url, page, cookieString)
         let universalData: any
         try {

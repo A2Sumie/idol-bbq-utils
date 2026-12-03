@@ -1,6 +1,7 @@
 import fs from 'fs'
 import {
     auditNetscapeCookieFile,
+    buildCookieHeaderForHost,
     getCookieString,
     HTTPClient,
     parseNetscapeCookieToPuppeteerCookie,
@@ -705,11 +706,12 @@ async function probeTikTok(
     useCurl = false,
 ): Promise<CrawlerCookieLiveProbeResult> {
     const username = target?.username || 'tiktok'
+    const cookieHeader = buildCookieHeaderForHost(cookies, 'www.tiktok.com') || getCookieString(cookies)
     if (useCurl) {
         const response = await HTTPClient.download_webpage_curl(
             'https://www.tiktok.com/passport/web/account/info/?aid=1988',
             {
-                cookie: getCookieString(cookies),
+                cookie: cookieHeader,
                 referer: 'https://www.tiktok.com/',
                 'user-agent': UserAgent.LINUX_CHROME,
                 'accept-language': 'ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7',

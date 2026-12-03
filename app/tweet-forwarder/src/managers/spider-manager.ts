@@ -2,6 +2,7 @@ import { Logger } from '@idol-bbq-utils/log'
 import {
     beginXOperationCapture,
     buildBrowserRequestHeaders,
+    buildCookieHeaderForHost,
     HttpStatusError,
     HttpTimeoutError,
     spiderRegistry,
@@ -1277,7 +1278,7 @@ class SpiderPools extends BaseCompatibleModel {
             const cookies = parseNetscapeCookieToPuppeteerCookie(
                 resolveConfiguredCookieFilePath(cookie_file) || cookie_file,
             )
-            cookieString = cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
+            cookieString = buildCookieHeaderForHost(cookies, url.hostname) || undefined
         }
 
         const crawl_engine = cfg_crawler.engine
@@ -1526,16 +1527,15 @@ class SpiderPools extends BaseCompatibleModel {
             }
         }
 
-        let cookieString: string | undefined
+        let fileCookies: ReturnType<typeof parseNetscapeCookieToPuppeteerCookie> | undefined
         let page: Page | undefined
         let pageKey: string | undefined
 
         const cookie_file = cfg_crawler?.cookie_file
         if (cookie_file) {
-            const cookies = parseNetscapeCookieToPuppeteerCookie(
+            fileCookies = parseNetscapeCookieToPuppeteerCookie(
                 resolveConfiguredCookieFilePath(cookie_file) || cookie_file,
             )
-            cookieString = cookies.map((c) => `${c.name}=${c.value}`).join('; ')
         }
 
         const user_agent = cfg_crawler?.user_agent
@@ -1663,11 +1663,14 @@ class SpiderPools extends BaseCompatibleModel {
                         await this.primeBrowserSessionIfNeeded(page, url, nextPageKey, targetContext, ctx.log)
                     }
 
+                    const fileCookieString = fileCookies
+                        ? buildCookieHeaderForHost(fileCookies, url.hostname) || undefined
+                        : undefined
                     const sessionCookieString =
                         needsBrowser && page
                             ? await this.getBrowserCookieString(page, url).catch(() => undefined)
                             : undefined
-                    const effectiveCookieString = this.mergeCookieStrings(cookieString, sessionCookieString)
+                    const effectiveCookieString = this.mergeCookieStrings(fileCookieString, sessionCookieString)
 
                     ctx.log?.info(`[${taskId}] crawler wait for ${waitTime}ms before ${url.href}`)
                     await delay(waitTime)
@@ -2312,7 +2315,7 @@ class SpiderPools extends BaseCompatibleModel {
 
     private async getBrowserCookieString(page: Page, url: URL) {
         const cookies = await page.browserContext().cookies()
-        return cookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
+        return buildCookieHeaderForHost(cookies, url.hostname)
     }
 
     private resolveCookieDomains(websites: Array<string>, platform: Platform) {

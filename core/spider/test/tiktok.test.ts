@@ -724,3 +724,219 @@ test('TikTok grabPosts caches missing user details as an invalid handle', async 
         ;(HTTPClient as any).download_webpage = original
     }
 })
+
+test('TikTok mediaParser picks highest resolution aweme/v1/play video and places alternates in fallback_urls', () => {
+    const posts = TiktokApiJsonParser.postsParser({
+        itemList: [
+            {
+                id: '7703558236716240148',
+                createTime: 1790000000,
+                desc: '1080p HEVC vs 720p H264',
+                author: { uniqueId: 'satsuki_shiina', nickname: '椎名桜月' },
+                video: {
+                    cover: 'https://example.com/cover.jpg',
+                    playAddr: 'https://v16-webapp-prime.tiktok.com/play-direct.mp4',
+                    downloadAddr: 'https://v16-webapp-prime.tiktok.com/download-wm.mp4',
+                    bitrateInfo: [
+                        {
+                            GearName: 'normal_720_0',
+                            Bitrate: 1560000,
+                            CodecType: 'h264',
+                            PlayAddr: {
+                                Width: 720,
+                                Height: 1280,
+                                UrlList: [
+                                    'https://v16-webapp-prime.tiktok.com/720.mp4',
+                                    'https://www.tiktok.com/aweme/v1/play/?item_id=7703558236716240148&q=720',
+                                ],
+                            },
+                        },
+                        {
+                            GearName: 'adapt_lowest_1080_1',
+                            Bitrate: 1473000,
+                            CodecType: 'h265_hvc1',
+                            PlayAddr: {
+                                Width: 1080,
+                                Height: 1920,
+                                UrlList: [
+                                    'https://v16-webapp-prime.tiktok.com/1080.mp4',
+                                    'https://www.tiktok.com/aweme/v1/play/?item_id=7703558236716240148&q=1080',
+                                ],
+                            },
+                        },
+                    ],
+                },
+            },
+        ],
+    })
+
+    const videos = posts[0]?.media?.filter((m) => m.type === 'video') || []
+    expect(videos).toHaveLength(1)
+    expect(videos[0]?.url).toBe('https://www.tiktok.com/aweme/v1/play/?item_id=7703558236716240148&q=1080')
+    expect(videos[0]?.fallback_urls).toEqual([
+        'https://www.tiktok.com/aweme/v1/play/?item_id=7703558236716240148&q=720',
+        'https://v16-webapp-prime.tiktok.com/play-direct.mp4',
+        'https://v16-webapp-prime.tiktok.com/download-wm.mp4',
+    ])
+})
+
+test('TikTok mediaParser prefers H.264 over HEVC at equal resolution', () => {
+    const posts = TiktokApiJsonParser.postsParser({
+        itemList: [
+            {
+                id: '7703558236716240149',
+                createTime: 1790000001,
+                desc: 'equal resolution codec tiebreak',
+                author: { uniqueId: 'mao_asaoka', nickname: '麻丘真央' },
+                video: {
+                    bitrateInfo: [
+                        {
+                            Bitrate: 1800000,
+                            CodecType: 'h265_hvc1',
+                            PlayAddr: {
+                                Width: 720,
+                                Height: 1280,
+                                UrlList: ['https://www.tiktok.com/aweme/v1/play/?q=720-hevc'],
+                            },
+                        },
+                        {
+                            Bitrate: 1400000,
+                            CodecType: 'h264',
+                            PlayAddr: {
+                                Width: 720,
+                                Height: 1280,
+                                UrlList: ['https://www.tiktok.com/aweme/v1/play/?q=720-h264'],
+                            },
+                        },
+                    ],
+                },
+            },
+        ],
+    })
+
+    const videos = posts[0]?.media?.filter((m) => m.type === 'video') || []
+    expect(videos).toHaveLength(1)
+    expect(videos[0]?.url).toBe('https://www.tiktok.com/aweme/v1/play/?q=720-h264')
+    expect(videos[0]?.fallback_urls).toEqual(['https://www.tiktok.com/aweme/v1/play/?q=720-hevc'])
+})
+
+test('TikTok grabPosts resolves secUid via api-live/user/room and retries transient 10102 over curl without browser navigation', async () => {
+    const originalCurl = HTTPClient.download_webpage_curl
+    const curlUrls: string[] = []
+    let creatorAttempts = 0
+    ;(HTTPClient as any).download_webpage_curl = async (url: string) => {
+        curlUrls.push(url)
+        if (url.includes('/api-live/user/room/')) {
+            return new Response(
+                JSON.stringify({
+                    statusCode: 0,
+                    data: {
+                        user: { uniqueId: 'mao_asaoka', nickname: '麻丘真央', secUid: 'SEC_UID_MAO' },
+                        stats: { followerCount: 5951 },
+                    },
+                }),
+            )
+        }
+        if (url.includes('/api/creator/item_list/')) {
+            creatorAttempts += 1
+            if (creatorAttempts === 1) {
+                return new Response(JSON.stringify({ statusCode: 10102 }))
+            }
+            return new Response(JSON.stringify({ statusCode: 0, itemList: [tiktokPost('mao_asaoka', '7699856308123618566')] }))
+        }
+        throw new Error(`Unexpected curl url: ${url}`)
+    }
+
+    const gotoUrls: string[] = []
+    const fakePage = makeTikTokResponsePage({ gotoUrls, pageContent: '' })
+    const cache = new SimpleExpiringCache()
+
+    try {
+        const posts = await TiktokApiJsonParser.grabPosts(
+            'https://www.tiktok.com/@mao_asaoka',
+            'abcdef0',
+            12345,
+            fakePage,
+            'sessionid=abc; ttwid=def',
+            cache,
+        )
+        expect(posts.map((p) => p.a_id)).toEqual(['7699856308123618566'])
+        expect(gotoUrls).toHaveLength(0)
+        expect(creatorAttempts).toBe(2)
+        expect(cache.get('secuid:mao_asaoka')).toBe('SEC_UID_MAO')
+        expect(curlUrls[0]).toContain('/api-live/user/room/')
+    } finally {
+        ;(HTTPClient as any).download_webpage_curl = originalCurl
+    }
+})
+
+test('TikTok grabPosts treats api-live statusCode 19881007 as non-fatal and falls back to browser without caching invalid handle', async () => {
+    const originalCurl = HTTPClient.download_webpage_curl
+    ;(HTTPClient as any).download_webpage_curl = async (url: string) => {
+        if (url.includes('/api-live/user/room/')) {
+            return new Response(JSON.stringify({ statusCode: 19881007 }))
+        }
+        return new Response(JSON.stringify({ statusCode: 10201 }))
+    }
+
+    const gotoUrls: string[] = []
+    const fakePage = makeTikTokResponsePage({
+        gotoUrls,
+        pageContent: tiktokPageHtml({ handle: 'sally_amaki', postId: '77001', secUid: 'SEC_UID_SALLY' }),
+        itemList: [tiktokPost('sally_amaki', '77001')],
+    })
+    const cache = new SimpleExpiringCache()
+
+    try {
+        const posts = await TiktokApiJsonParser.grabPosts(
+            'https://www.tiktok.com/@sally_amaki',
+            'abcdef0',
+            12345,
+            fakePage,
+            'sessionid=abc; ttwid=def',
+            cache,
+        )
+        expect(posts.map((p) => p.a_id)).toEqual(['77001'])
+        expect(gotoUrls).toEqual(['https://www.tiktok.com/@sally_amaki'])
+        expect(cache.get('invalid_handle:sally_amaki')).toBeNull()
+        expect(cache.get('secuid:sally_amaki')).toBe('SEC_UID_SALLY')
+    } finally {
+        ;(HTTPClient as any).download_webpage_curl = originalCurl
+    }
+})
+
+test('TikTok grabFollowsNumber uses zero-WAF api-live/user/room fast-path when available', async () => {
+    const originalCurl = HTTPClient.download_webpage_curl
+    ;(HTTPClient as any).download_webpage_curl = async (url: string) => {
+        if (url.includes('/api-live/user/room/')) {
+            return new Response(
+                JSON.stringify({
+                    statusCode: 0,
+                    data: {
+                        user: { uniqueId: '227official', nickname: '22/7' },
+                        stats: { followerCount: 28565 },
+                    },
+                }),
+            )
+        }
+        throw new Error(`Unexpected curl url: ${url}`)
+    }
+
+    try {
+        const follows = await TiktokApiJsonParser.grabFollowsNumber(
+            'https://www.tiktok.com/@227official',
+            'abcdef0',
+            12345,
+            undefined,
+            'sessionid=abc',
+        )
+        expect(follows).toEqual({
+            platform: Platform.TikTok,
+            u_id: '227official',
+            username: '22/7',
+            followers: 28565,
+        })
+    } finally {
+        ;(HTTPClient as any).download_webpage_curl = originalCurl
+    }
+})

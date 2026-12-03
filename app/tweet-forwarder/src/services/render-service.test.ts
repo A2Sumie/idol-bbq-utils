@@ -2024,22 +2024,33 @@ test('RenderService builds TikTok CDN cookie headers from the configured Netscap
             cookieFile,
             [
                 '# Netscape HTTP Cookie File',
-                `.tiktok.com\tTRUE\t/\tTRUE\t${now + 3600}\tttwid\twid-value`,
-                `.tiktok.com\tTRUE\t/\tTRUE\t${now + 3600}\tsessionid\tsession-value`,
-                `.tiktok.com\tTRUE\t/\tTRUE\t${now - 3600}\tmsToken\texpired-value`,
+                '.tiktok.com\tTRUE\t/\tTRUE\t' + (now + 3600) + '\tttwid\twid-value',
+                '.tiktok.com\tTRUE\t/\tTRUE\t' + (now + 3600) + '\tsessionid\tsession-value',
+                '.tiktok.com\tTRUE\t/\tTRUE\t' + (now + 3600) + '\tmsToken\tdomain-ms-token',
+                'www.tiktok.com\tFALSE\t/\tTRUE\t' + (now + 3600) + '\tmsToken\twww-ms-token',
+                '.tiktok.com\tTRUE\t/\tTRUE\t' + (now - 3600) + '\texpired_key\texpired-value',
                 '.unrelated.com\tTRUE\t/\tTRUE\t9999999999\tsecret\toff-domain',
             ].join('\n'),
             'utf8',
         )
         const service = new RenderService()
-        const header = (service as any).resolveCookieHeaderForUrl(
+        const cdnHeader = (service as any).resolveCookieHeaderForUrl(
             'https://v16-webapp-prime.tiktok.com/video/tos/x/?a=1988',
             cookieFile,
         )
-        expect(header).toContain('ttwid=wid-value')
-        expect(header).toContain('sessionid=session-value')
-        expect(header).not.toContain('expired-value')
-        expect(header).not.toContain('off-domain')
+        expect(cdnHeader).toContain('ttwid=wid-value')
+        expect(cdnHeader).toContain('sessionid=session-value')
+        expect(cdnHeader).toContain('msToken=domain-ms-token')
+        expect(cdnHeader).not.toContain('www-ms-token')
+        expect(cdnHeader).not.toContain('expired-value')
+        expect(cdnHeader).not.toContain('off-domain')
+
+        const wwwHeader = (service as any).resolveCookieHeaderForUrl(
+            'https://www.tiktok.com/@mao_asaoka/video/123',
+            cookieFile,
+        )
+        expect(wwwHeader).toContain('msToken=www-ms-token')
+        expect(wwwHeader).not.toContain('msToken=domain-ms-token')
     } finally {
         rmSync(dir, { recursive: true, force: true })
     }

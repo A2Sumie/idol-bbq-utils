@@ -4,6 +4,7 @@ import { join } from 'path'
 import { tmpdir } from 'os'
 import {
     auditNetscapeCookieFile,
+    buildCookieHeaderForHost,
     getCookieString,
     HTTPClient,
     HttpStatusError,
@@ -59,6 +60,23 @@ test('getCookieString skips expired cookies but keeps session and future cookies
         { name: 'fresh', value: 'new', domain: '.youtube.com', expires: now + 3600 },
     ]
     expect(getCookieString(cookies)).toBe('session=session-value;fresh=new')
+})
+
+test('buildCookieHeaderForHost enforces host-only matching and deduplicates by domain specificity', () => {
+    const now = 2000
+    const cookies = [
+        { name: 'msToken', value: 'domain-token', domain: '.tiktok.com', expires: 4000 },
+        { name: 'msToken', value: 'www-token', domain: 'www.tiktok.com', expires: 4000 },
+        { name: 'sessionid', value: 'sess123', domain: '.tiktok.com', expires: 4000 },
+        { name: 'expired', value: 'old', domain: '.tiktok.com', expires: 1000 },
+        { name: 'other', value: 'nope', domain: '.example.com', expires: 4000 },
+    ] as any
+
+    const wwwHeader = buildCookieHeaderForHost(cookies, 'www.tiktok.com', { now })
+    expect(wwwHeader).toBe('msToken=www-token; sessionid=sess123')
+
+    const cdnHeader = buildCookieHeaderForHost(cookies, 'v16-webapp-prime.tiktok.com', { now })
+    expect(cdnHeader).toBe('msToken=domain-token; sessionid=sess123')
 })
 
 test('Netscape cookie parser preserves HttpOnly cookies and can include expired rows for audits', () => {

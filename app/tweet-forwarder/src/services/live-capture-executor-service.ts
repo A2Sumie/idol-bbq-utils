@@ -29,7 +29,7 @@ import type { Logger } from '@idol-bbq-utils/log'
 import {
     TiktokLive,
     UserAgent,
-    getCookieString,
+    buildCookieHeaderForHost,
     parseNetscapeCookieToPuppeteerCookie,
     tiktokLivePagePacer,
     type HostPacer,
@@ -190,10 +190,8 @@ function loadTikTokCookieString(cookieFile?: string): string | undefined {
     const candidate = cookieFile || DEFAULT_TIKTOK_COOKIE_FILE
     try {
         if (!candidate || !fs.existsSync(candidate)) return undefined
-        const cookies = parseNetscapeCookieToPuppeteerCookie(candidate).filter((c) =>
-            String(c.domain || '').toLowerCase().includes('tiktok.com'),
-        )
-        const header = getCookieString(cookies)
+        const cookies = parseNetscapeCookieToPuppeteerCookie(candidate)
+        const header = buildCookieHeaderForHost(cookies, TIKTOK_LIVE_PAGE_HOST)
         return header || undefined
     } catch {
         return undefined
