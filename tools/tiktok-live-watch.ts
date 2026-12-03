@@ -774,7 +774,9 @@ if (import.meta.main) {
       persistentBrowser = null
       persistentPage = null
     }
-    const xvfbDisplay = process.env.DISPLAY || (fs.existsSync('/tmp/.X11-unix/X99') ? ':99' : '')
+    const xvfbDisplay =
+      process.env.DISPLAY ||
+      (fs.existsSync('/tmp/.X11-unix/X98') ? ':98' : fs.existsSync('/tmp/.X11-unix/X99') ? ':99' : '')
     const useHeaded = Boolean(xvfbDisplay)
     persistentBrowser = await puppeteer.launch({
       executablePath: process.env.PUPPETEER_EXECUTABLE_PATH || '/usr/bin/google-chrome-stable',

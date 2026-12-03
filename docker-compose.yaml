@@ -114,11 +114,11 @@ services:
       [
         'sh',
         '-c',
-        'trap "kill $$XVFB_PID 2>/dev/null; exit 0" TERM INT; rm -f /tmp/.X99-lock /tmp/.X11-unix/X99; Xvfb :99 -screen 0 1600x1200x24 -ac +extension RANDR -nolisten tcp >/tmp/xvfb-watch.log 2>&1 & XVFB_PID=$$!; while true; do sleep 3600 & wait $$!; done',
+        'trap "kill $$XVFB_PID 2>/dev/null; exit 0" TERM INT; rm -f /tmp/.X98-lock /tmp/.X11-unix/X98; Xvfb :98 -screen 0 1600x1200x24 -ac +extension RANDR -nolisten tcp >/tmp/xvfb-watch.log 2>&1 & XVFB_PID=$$!; while true; do sleep 3600 & wait $$!; done',
       ]
     environment:
       - TZ=Asia/Tokyo
-      - DISPLAY=:99
+      - DISPLAY=:98
       - ENABLE_XVFB=1
     volumes:
       - './assets/tiktok-live-archive:/app/archive/tiktok-live'
