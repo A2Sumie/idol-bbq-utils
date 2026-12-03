@@ -2,7 +2,7 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
-import { buildCrawlerLiveHealthAudit } from './crawler-health-audit-service'
+import { buildCrawlerLiveHealthAudit, parseTikTokPassportProbeResponse } from './crawler-health-audit-service'
 
 test('buildCrawlerLiveHealthAudit probes healthy X cookies without exposing secrets', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'idol-bbq-crawler-health-'))
@@ -250,7 +250,7 @@ test('buildCrawlerLiveHealthAudit fails missing TikTok ttwid before live probe',
                 usable_cookie_count: 2,
                 required_cookie_names: {
                     present: [],
-                    missing: ['ttwid'],
+                    missing: ['ttwid', 'sessionid'],
                 },
             },
             live_probe: {
@@ -276,6 +276,7 @@ test('buildCrawlerLiveHealthAudit probes TikTok with crawler-compatible headers'
             cookieFile,
             [
                 '.tiktok.com\tTRUE\t/\tTRUE\t9999999999\tttwid\twid-value',
+                '#HttpOnly_.tiktok.com\tTRUE\t/\tTRUE\t9999999999\tsessionid\tsession-value',
                 '.tiktok.com\tTRUE\t/\tTRUE\t9999999999\ttt_csrf_token\tcsrf-value',
             ].join('\n'),
             'utf8',
@@ -336,6 +337,7 @@ test('buildCrawlerLiveHealthAudit probes TikTok configured usernames', async () 
             cookieFile,
             [
                 '.tiktok.com\tTRUE\t/\tTRUE\t9999999999\tttwid\twid-value',
+                '#HttpOnly_.tiktok.com\tTRUE\t/\tTRUE\t9999999999\tsessionid\tsession-value',
                 '.tiktok.com\tTRUE\t/\tTRUE\t9999999999\ttt_csrf_token\tcsrf-value',
             ].join('\n'),
             'utf8',
@@ -396,6 +398,7 @@ test('buildCrawlerLiveHealthAudit flags TikTok handles that fail oembed as inval
             cookieFile,
             [
                 '.tiktok.com\tTRUE\t/\tTRUE\t9999999999\tttwid\twid-value',
+                '#HttpOnly_.tiktok.com\tTRUE\t/\tTRUE\t9999999999\tsessionid\tsession-value',
                 '.tiktok.com\tTRUE\t/\tTRUE\t9999999999\ttt_csrf_token\tcsrf-value',
             ].join('\n'),
             'utf8',
@@ -434,6 +437,28 @@ test('buildCrawlerLiveHealthAudit flags TikTok handles that fail oembed as inval
     } finally {
         rmSync(dir, { recursive: true, force: true })
     }
+})
+
+test('parseTikTokPassportProbeResponse distinguishes authenticated session from expired auth', () => {
+    const ok = parseTikTokPassportProbeResponse(
+        200,
+        JSON.stringify({ message: 'success', data: { user_id_str: '7515307843446834183', username: 'a2sumie' } }),
+    )
+    expect(ok).toEqual({
+        status: 'ok',
+        diagnostic_codes: ['tiktok_live_probe_ok', 'tiktok_passport_logged_in'],
+        http_status: 200,
+    })
+
+    const rejected = parseTikTokPassportProbeResponse(
+        200,
+        JSON.stringify({ message: 'error', data: { error_code: 8, description: 'login expired' } }),
+    )
+    expect(rejected).toEqual({
+        status: 'fail',
+        diagnostic_codes: ['tiktok_live_auth_rejected'],
+        http_status: 200,
+    })
 })
 
 test('buildCrawlerLiveHealthAudit reuses live probes for shared cookie files', async () => {

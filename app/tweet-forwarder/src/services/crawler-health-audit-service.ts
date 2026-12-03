@@ -2,6 +2,7 @@ import fs from 'fs'
 import {
     auditNetscapeCookieFile,
     getCookieString,
+    HTTPClient,
     parseNetscapeCookieToPuppeteerCookie,
     UserAgent,
     type NetscapeCookieFileAudit,
@@ -646,13 +647,95 @@ export async function probeInstagramBrowserLoginState(page: Page): Promise<Crawl
     }
 }
 
+function parseTikTokPassportProbeResponse(status: number, body: string): CrawlerCookieLiveProbeResult {
+    if (status === 401 || status === 403) {
+        return {
+            status: 'fail',
+            diagnostic_codes: ['tiktok_live_auth_rejected'],
+            http_status: status,
+        }
+    }
+    if (status === 429) {
+        return {
+            status: 'warn',
+            diagnostic_codes: ['tiktok_live_rate_limited'],
+            http_status: status,
+        }
+    }
+    if (status < 200 || status >= 300) {
+        return {
+            status: 'warn',
+            diagnostic_codes: ['tiktok_live_unexpected_status'],
+            http_status: status,
+        }
+    }
+    try {
+        const parsed = JSON.parse(body) as {
+            message?: string
+            data?: { user_id?: number | string; user_id_str?: string; username?: string; error_code?: number }
+        }
+        const uid = String(parsed?.data?.user_id_str || parsed?.data?.user_id || '').trim()
+        if (uid && uid !== '0') {
+            return {
+                status: 'ok',
+                diagnostic_codes: ['tiktok_live_probe_ok', 'tiktok_passport_logged_in'],
+                http_status: status,
+            }
+        }
+        if (parsed?.message === 'error' || Number(parsed?.data?.error_code || 0) !== 0) {
+            return {
+                status: 'fail',
+                diagnostic_codes: ['tiktok_live_auth_rejected'],
+                http_status: status,
+            }
+        }
+    } catch {}
+    return {
+        status: 'warn',
+        diagnostic_codes: ['tiktok_live_payload_missing_universal_data'],
+        http_status: status,
+    }
+}
+
 async function probeTikTok(
     cookies: Array<CookieData>,
     fetchImpl: typeof fetch,
     timeoutMs: number,
     target?: TikTokLiveProbeTarget,
+    useCurl = false,
 ): Promise<CrawlerCookieLiveProbeResult> {
     const username = target?.username || 'tiktok'
+    if (useCurl) {
+        const response = await HTTPClient.download_webpage_curl(
+            'https://www.tiktok.com/passport/web/account/info/?aid=1988',
+            {
+                cookie: getCookieString(cookies),
+                referer: 'https://www.tiktok.com/',
+                'user-agent': UserAgent.LINUX_CHROME,
+                'accept-language': 'ja-JP,ja;q=0.9,en-US;q=0.8,en;q=0.7',
+            },
+            { timeout: timeoutMs, throwOnError: false },
+        )
+        const passportResult = parseTikTokPassportProbeResponse(response.status, await response.text())
+        if (passportResult.status !== 'ok') {
+            return passportResult
+        }
+        const handleCheck = await verifyTikTokHandleViaOembed(username, fetchImpl, timeoutMs)
+        if (handleCheck === false) {
+            return {
+                status: 'warn',
+                diagnostic_codes: ['tiktok_live_probe_invalid_handle'],
+                http_status: 400,
+            }
+        }
+        if (handleCheck === null) {
+            return {
+                ...passportResult,
+                diagnostic_codes: [...passportResult.diagnostic_codes, 'tiktok_live_probe_handle_verification_failed'],
+            }
+        }
+        return passportResult
+    }
     const response = await fetchWithTimeout(
         fetchImpl,
         `https://www.tiktok.com/@${encodeURIComponent(username)}`,
@@ -744,7 +827,7 @@ async function runLiveProbe(
     options: Pick<
         CrawlerHealthAuditOptions,
         'xProbeTarget' | 'instagramProbeTarget' | 'tiktokProbeTarget' | 'instagramBrowserProbe'
-    > = {},
+    > & { useCurl?: boolean } = {},
 ): Promise<CrawlerCookieLiveProbeResult> {
     try {
         if (platform === 'x') return await probeX(cookies, fetchImpl, timeoutMs, options.xProbeTarget)
@@ -754,7 +837,9 @@ async function runLiveProbe(
             }
             return await probeInstagram(cookies, fetchImpl, timeoutMs, options.instagramProbeTarget)
         }
-        if (platform === 'tiktok') return await probeTikTok(cookies, fetchImpl, timeoutMs, options.tiktokProbeTarget)
+        if (platform === 'tiktok') {
+            return await probeTikTok(cookies, fetchImpl, timeoutMs, options.tiktokProbeTarget, options.useCurl)
+        }
         return {
             status: 'skipped',
             diagnostic_codes: ['live_probe_unsupported_platform'],
@@ -791,6 +876,7 @@ async function probeCrawlerCookieLiveHealth(
         instagramProbeTarget: options.instagramProbeTarget,
         tiktokProbeTarget: options.tiktokProbeTarget,
         instagramBrowserProbe: options.instagramBrowserProbe,
+        useCurl: !options.fetch,
     })
 }
 
@@ -877,6 +963,7 @@ async function buildCrawlerLiveHealthAudit(
                     xProbeTarget,
                     instagramProbeTarget,
                     tiktokProbeTarget,
+                    useCurl: !options.fetch,
                 })
                 liveProbeCache.set(cacheKey, pendingProbe)
             }
@@ -926,6 +1013,7 @@ export {
     inferCrawlerPlatform,
     inferTikTokProbeTarget,
     inferXProbeTarget,
+    parseTikTokPassportProbeResponse,
     probeCrawlerCookieLiveHealth,
     type CrawlerHealthAudit,
     type CrawlerHealthAuditOptions,

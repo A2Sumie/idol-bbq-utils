@@ -284,6 +284,8 @@ test('buildTikTokCaptureCommand emits an ffmpeg HLS copy and keeps the signed ur
     const signed = 'https://pull-hls-example.invalid/stream-1/index.m3u8?expire=1000000000&sign=fake'
     const { bin, args } = buildTikTokCaptureCommand('/tmp/live-capture/tiktok/h/1', signed, '2026-08-21T19-20-00')
     expect(bin).toBe('ffmpeg')
+    expect(args).toContain('-sn')
+    expect(args).toContain('-dn')
     expect(args).toContain('-c')
     expect(args).toContain('copy')
     // ffmpeg argv must carry the full signed url…

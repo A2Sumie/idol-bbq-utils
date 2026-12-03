@@ -26,13 +26,21 @@ import fs from 'fs'
 import path from 'path'
 import DB from '@/db'
 import type { Logger } from '@idol-bbq-utils/log'
-import { TiktokLive, tiktokLivePagePacer, type HostPacer } from '@idol-bbq-utils/spider'
+import {
+    TiktokLive,
+    UserAgent,
+    getCookieString,
+    parseNetscapeCookieToPuppeteerCookie,
+    tiktokLivePagePacer,
+    type HostPacer,
+} from '@idol-bbq-utils/spider'
 import type { LiveCapturePlanPayload } from './live-capture-plan-service'
 
 export interface LiveCaptureConfig {
     enabled?: boolean
     archive_root?: string
     yt_dlp_path?: string
+    tiktok_cookie_file?: string
     scan_interval_seconds?: number
     max_concurrent_sessions?: number
     capture_grace_seconds?: number
@@ -176,6 +184,21 @@ export function buildShowroomCaptureCommand(
 }
 
 const TIKTOK_LIVE_PAGE_HOST = 'www.tiktok.com'
+const DEFAULT_TIKTOK_COOKIE_FILE = '/app/assets/cookies/tcookies.txt'
+
+function loadTikTokCookieString(cookieFile?: string): string | undefined {
+    const candidate = cookieFile || DEFAULT_TIKTOK_COOKIE_FILE
+    try {
+        if (!candidate || !fs.existsSync(candidate)) return undefined
+        const cookies = parseNetscapeCookieToPuppeteerCookie(candidate).filter((c) =>
+            String(c.domain || '').toLowerCase().includes('tiktok.com'),
+        )
+        const header = getCookieString(cookies)
+        return header || undefined
+    } catch {
+        return undefined
+    }
+}
 
 /**
  * Credential hygiene (sa7 §6.4): a stream url's query carries the only
@@ -213,12 +236,18 @@ export function parseTwitchLiveDump(json: any): boolean {
 export async function probeTikTokLive(
     handle: string,
     options: {
+        cookieFile?: string
+        cookieString?: string
         fetchPage?: (url: string, headers: Record<string, string>) => Promise<string>
         pacer?: HostPacer
     } = {},
 ): Promise<{ status: ProbeStatus; m3u8: string | null; title?: string; reason?: string }> {
     await (options.pacer || tiktokLivePagePacer).waitTurn(TIKTOK_LIVE_PAGE_HOST)
-    const result = await TiktokLive.probeTikTokLiveStatus(handle, { fetchPage: options.fetchPage })
+    const cookieString = options.cookieString ?? loadTikTokCookieString(options.cookieFile)
+    const result = await TiktokLive.probeTikTokLiveStatus(handle, {
+        cookieString,
+        fetchPage: options.fetchPage,
+    })
     if (result.live && result.m3u8) {
         return { status: 'live', m3u8: result.m3u8, title: result.title }
     }
@@ -227,9 +256,9 @@ export async function probeTikTokLive(
 }
 
 /**
- * Build the ffmpeg HLS-copy capture command for a TikTok live room. The
- * chain-B pull url is h264/aac (sa7 §2), so a plain copy works on the stock
- * ffmpeg; the signed url is only used inside argv, never logged.
+ * Build the ffmpeg HLS-copy capture command for a TikTok live room.
+ * Strips auxiliary subtitle/data tracks (-sn -dn) so empty FLV text tracks
+ * never hang ffmpeg; the signed url is only used inside argv, never logged.
  */
 export function buildTikTokCaptureCommand(
     archiveDir: string,
@@ -239,7 +268,18 @@ export function buildTikTokCaptureCommand(
     const output = path.join(archiveDir, `${stamp}.mkv`)
     return {
         bin: 'ffmpeg',
-        args: ['-y', '-i', m3u8Url, '-c', 'copy', output],
+        args: [
+            '-y',
+            '-headers',
+            `User-Agent: ${UserAgent.LINUX_CHROME}\r\nReferer: https://www.tiktok.com/\r\n`,
+            '-i',
+            m3u8Url,
+            '-sn',
+            '-dn',
+            '-c',
+            'copy',
+            output,
+        ],
     }
 }
 
@@ -301,6 +341,7 @@ class CaptureSession {
     finished = false
     private readonly archiveDir: string
     private readonly ytDlpPath: string
+    private readonly tiktokCookieFile?: string
     private readonly graceMs: number
     private readonly pollMs: number
     private readonly log?: Logger
@@ -329,6 +370,7 @@ class CaptureSession {
             String(this.plan.event.starts_at),
         )
         this.ytDlpPath = options.config.yt_dlp_path || DEFAULT_YT_DLP_PATH
+        this.tiktokCookieFile = options.config.tiktok_cookie_file
         this.graceMs = boundedPositive(options.config.capture_grace_seconds, DEFAULT_CAPTURE_GRACE_SECONDS) * 1000
         this.pollMs = Math.max(5, this.plan.capture.poll_seconds || 15) * 1000
     }
@@ -452,7 +494,7 @@ class CaptureSession {
         }
         if (this.plan.target.platform === 'tiktok') {
             const probe = this.deps.probeTikTok || probeTikTokLive
-            const result = await probe(this.plan.target.handle)
+            const result = await probe(this.plan.target.handle, { cookieFile: this.tiktokCookieFile })
             if (result.status === 'live' && result.m3u8) {
                 this.lastTikTokM3u8 = result.m3u8
             } else if (result.status === 'unknown' && result.reason) {

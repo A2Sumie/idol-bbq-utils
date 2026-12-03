@@ -18,7 +18,8 @@ set -Eeuo pipefail
 
 CONTAINER_NAME="${CONTAINER_NAME:-tiktok-live-watch}"
 REPO_DIR="${REPO_DIR:-$HOME/idol-bbq-utils}"
-WATCHER_LOCAL="${WATCHER_LOCAL:-/tmp/tiktok-live-watch.ts}"
+WATCHER_LOCAL="${WATCHER_LOCAL:-$REPO_DIR/tools/tiktok-live-watch.ts}"
+WATCHER_FALLBACK="/tmp/tiktok-live-watch.ts"
 UNTIL="${UNTIL:-01:00}"
 HANDLE=""
 POLL="${POLL:-15}"
@@ -66,10 +67,16 @@ ensure_container() {
 }
 
 ensure_watcher_file() {
-  docker exec "$CONTAINER_NAME" sh -lc 'test -f /app/tiktok-live-watch.ts' 2>/dev/null || {
-    echo "[monitor $(date '+%F %T %Z')] deploying watcher into $CONTAINER_NAME"
-    docker cp "$WATCHER_LOCAL" "$CONTAINER_NAME":/app/tiktok-live-watch.ts || true
-  }
+  local src="$WATCHER_LOCAL"
+  [ -f "$src" ] || src="$WATCHER_FALLBACK"
+  [ -f "$src" ] || return 0
+  local local_sum remote_sum
+  local_sum="$(cksum "$src" | awk '{print $1":"$2}')"
+  remote_sum="$(docker exec "$CONTAINER_NAME" sh -lc 'test -f /app/tiktok-live-watch.ts && cksum /app/tiktok-live-watch.ts' 2>/dev/null | awk '{print $1":"$2}' || true)"
+  if [ "$local_sum" != "$remote_sum" ]; then
+    echo "[monitor $(date '+%F %T %Z')] syncing watcher ($src) into $CONTAINER_NAME"
+    docker cp "$src" "$CONTAINER_NAME":/app/tiktok-live-watch.ts || true
+  fi
 }
 
 relaunch() {
