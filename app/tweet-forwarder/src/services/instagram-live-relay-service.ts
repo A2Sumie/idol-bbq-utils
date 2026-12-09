@@ -1218,6 +1218,7 @@ class InstagramLiveRelayService {
                 child.kill('SIGINT')
             }
         }, 10_000)
+        ;(watchdog as unknown as { unref?: () => void }).unref?.()
         child.on('close', () => {
             clearInterval(watchdog)
             this.finalizeRecordingSession(key, session, options.log).catch((error) => {
@@ -1225,6 +1226,7 @@ class InstagramLiveRelayService {
             })
         })
         child.on('error', (error) => {
+            clearInterval(watchdog)
             options.log?.warn(`Instagram live archive recorder failed for ${options.handle}: ${error}`)
         })
         options.log?.info(`Instagram live archive recorder started for ${options.handle}: ${paths.mediaPath}`)

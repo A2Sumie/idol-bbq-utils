@@ -229,33 +229,68 @@ function buildCookieHeaderForHost(
         .join('; ')
 }
 
+interface ExpiringCacheEntry {
+    value: any
+    expiresAt: number
+    timer?: ReturnType<typeof setTimeout>
+}
+
 class SimpleExpiringCache {
-    cache: Map<string, any>
-    constructor() {
+    cache: Map<string, ExpiringCacheEntry>
+    private readonly maxEntries: number
+
+    constructor(maxEntries = 4096) {
         this.cache = new Map()
+        this.maxEntries = maxEntries
+    }
+
+    private deleteEntry(key: string) {
+        const existing = this.cache.get(key)
+        if (existing?.timer) {
+            clearTimeout(existing.timer)
+        }
+        this.cache.delete(key)
+    }
+
+    private prune(now: number) {
+        for (const [key, item] of this.cache) {
+            if (item.expiresAt <= now) {
+                this.deleteEntry(key)
+            }
+        }
+        while (this.cache.size > this.maxEntries) {
+            const oldestKey = this.cache.keys().next().value
+            if (oldestKey === undefined) {
+                break
+            }
+            this.deleteEntry(oldestKey)
+        }
     }
 
     /**
      * @param ttl seconds
      */
     set(key: string, value: any, ttl: number) {
+        this.deleteEntry(key)
         const ttlMs = Math.max(0, ttl * 1000)
         if (ttlMs <= 0) {
-            this.cache.delete(key)
             return
         }
-        const expiresAt = Date.now() + ttlMs
-        this.cache.set(key, { value, expiresAt })
-
-        if (ttlMs > 0) {
-            setTimeout(
-                () => {
-                    if (this.cache.get(key)?.expiresAt <= Date.now()) {
-                        this.cache.delete(key)
-                    }
-                },
-                Math.min(ttlMs, 2_147_483_647),
-            )
+        const now = Date.now()
+        const expiresAt = now + ttlMs
+        const timer = setTimeout(
+            () => {
+                const current = this.cache.get(key)
+                if (current && current.expiresAt <= Date.now()) {
+                    this.cache.delete(key)
+                }
+            },
+            Math.min(ttlMs, 2_147_483_647),
+        )
+        ;(timer as unknown as { unref?: () => void }).unref?.()
+        this.cache.set(key, { value, expiresAt, timer })
+        if (this.cache.size > this.maxEntries) {
+            this.prune(now)
         }
     }
 
@@ -264,11 +299,20 @@ class SimpleExpiringCache {
         if (!item) return null
 
         if (Date.now() > item.expiresAt) {
-            this.cache.delete(key)
+            this.deleteEntry(key)
             return null
         }
 
         return item.value
+    }
+
+    clear() {
+        for (const item of this.cache.values()) {
+            if (item.timer) {
+                clearTimeout(item.timer)
+            }
+        }
+        this.cache.clear()
     }
 }
 

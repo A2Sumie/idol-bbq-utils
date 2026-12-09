@@ -12549,3 +12549,46 @@ test('summary-card targets that fail non-retryably are cooled down instead of re
         ;(DB.ForwardBy as any).checkExist = originalCheckExist
     }
 })
+
+test('ForwarderPools prunes stale non-burst tagDigestStates entries with digestUntil=0', async () => {
+    const pools = new ForwarderPools(
+        {
+            forward_targets: [],
+            cfg_forward_target: {},
+            connections: [],
+            formatters: [],
+            cfg_formatter: {},
+            media_tools: [],
+            cfg_media: {},
+        } as any,
+        new EventEmitter(),
+    )
+    const now = Math.floor(Date.now() / 1000)
+    ;(pools as any).tagDigestStates.set('target-1:stale-tag', {
+        events: [{ timestamp: now - 25 * 3600, authorKey: 'x:a' }],
+        digestUntil: 0,
+        displayTag: 'stale-tag',
+    })
+    ;(pools as any).tagDigestStates.set('target-1:empty-tag', {
+        events: [],
+        digestUntil: 0,
+        displayTag: 'empty-tag',
+    })
+    ;(pools as any).tagDigestStates.set('target-1:fresh-tag', {
+        events: [{ timestamp: now - 300, authorKey: 'x:b' }],
+        digestUntil: 0,
+        displayTag: 'fresh-tag',
+    })
+    ;(pools as any).tagDigestStates.set('target-1:active-digest', {
+        events: [{ timestamp: now - 25 * 3600, authorKey: 'x:c' }],
+        digestUntil: now + 600,
+        displayTag: 'active-digest',
+    })
+
+    await (pools as any).flushDueSummaryCardQueues()
+
+    expect((pools as any).tagDigestStates.has('target-1:stale-tag')).toBe(false)
+    expect((pools as any).tagDigestStates.has('target-1:empty-tag')).toBe(false)
+    expect((pools as any).tagDigestStates.has('target-1:fresh-tag')).toBe(true)
+    expect((pools as any).tagDigestStates.has('target-1:active-digest')).toBe(true)
+})

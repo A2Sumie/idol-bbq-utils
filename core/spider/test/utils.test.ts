@@ -2,6 +2,8 @@ import { expect, test } from 'bun:test'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { tmpdir } from 'os'
+import { BaseSpider } from '../src/spiders/base'
+import { Platform } from '../src/types'
 import {
     auditNetscapeCookieFile,
     buildCookieHeaderForHost,
@@ -203,5 +205,92 @@ test('HTTPClient bounds hanging requests with HttpTimeoutError', async () => {
         ).rejects.toBeInstanceOf(HttpTimeoutError)
     } finally {
         globalThis.fetch = originalFetch
+    }
+})
+
+test('BaseSpider.crawl scopes trace_id per call without chaining spider.log', async () => {
+    let childCalls = 0
+    const seenTraceIds: Array<string | undefined> = []
+
+    const makeLogger = (meta: Record<string, unknown> = {}): any => ({
+        meta,
+        child(extra: Record<string, unknown>) {
+            childCalls += 1
+            return Object.assign(Object.create(this), {
+                meta: { ...meta, ...extra },
+            })
+        },
+        info() {
+            seenTraceIds.push(this.meta.trace_id as string | undefined)
+        },
+    })
+
+    class DummySpider extends BaseSpider {
+        BASE_URL = 'https://example.com/'
+        protected async _crawl(url: string): Promise<any> {
+            await new Promise((resolve) => setTimeout(resolve, url.endsWith('a') ? 15 : 5))
+            this.log?.info('crawled')
+            return []
+        }
+    }
+
+    const rootLog = makeLogger({ service: 'test' })
+    const spider = new DummySpider(rootLog).init()
+    const baseLogBefore = spider.log
+
+    const protoDepth = (obj: any) => {
+        let depth = 0
+        let cur = obj
+        while (cur && cur !== Object.prototype) {
+            depth += 1
+            cur = Object.getPrototypeOf(cur)
+        }
+        return depth
+    }
+    const initialDepth = protoDepth(baseLogBefore)
+
+    for (let i = 0; i < 20; i += 1) {
+        await spider.crawl('https://example.com/x', undefined, `seq-${i}`)
+    }
+    await Promise.all([
+        spider.crawl('https://example.com/a', undefined, 'conc-a'),
+        spider.crawl('https://example.com/b', undefined, 'conc-b'),
+    ])
+
+    expect(spider.log).toBe(baseLogBefore)
+    expect(protoDepth(spider.log)).toBe(initialDepth)
+    expect(childCalls).toBe(1 + 22)
+    expect(seenTraceIds).toContain('conc-a')
+    expect(seenTraceIds).toContain('conc-b')
+    expect(seenTraceIds.at(-2)).toBe('conc-b')
+    expect(seenTraceIds.at(-1)).toBe('conc-a')
+})
+
+test('SimpleExpiringCache replaces timers on overwrite and enforces maxEntries', () => {
+    const cache = new SimpleExpiringCache(3)
+    const originalClearTimeout = globalThis.clearTimeout
+    let cleared = 0
+    globalThis.clearTimeout = ((id: any) => {
+        cleared += 1
+        return originalClearTimeout(id)
+    }) as typeof clearTimeout
+
+    try {
+        cache.set('k1', 'v1', 60)
+        cache.set('k1', 'v2', 60)
+        expect(cleared).toBe(1)
+        expect(cache.get('k1')).toBe('v2')
+
+        cache.set('k2', 'v2', 60)
+        cache.set('k3', 'v3', 60)
+        cache.set('k4', 'v4', 60)
+
+        expect(cache.cache.size).toBe(3)
+        expect(cache.get('k1')).toBeNull()
+        expect(cache.get('k4')).toBe('v4')
+        cache.clear()
+        expect(cache.cache.size).toBe(0)
+    } finally {
+        globalThis.clearTimeout = originalClearTimeout
     }
 })

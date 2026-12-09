@@ -2125,135 +2125,136 @@ async function runBiliupUpload(
     const uploadDir = fs.mkdtempSync(path.join(candidate.config.working_dir, `${uploadPrefix}-`))
     const cookieFile = path.join(uploadDir, 'cookies.json')
     let browserCookieSyncError: Error | null = null
-
-    if (candidate.config.browser_cookie_sync && candidate.config.cookie_file) {
-        try {
-            await runBrowserCookieSync(candidate.config, log)
-        } catch (error) {
-            browserCookieSyncError = error instanceof Error ? error : new Error(String(error))
-            log?.warn(
-                `Biliup browser cookie sync failed, will try fallback credentials: ${browserCookieSyncError.message}`,
-            )
-        }
-    }
-
-    let cookieDocument: BiliupCookieDocument | null = null
-    if (candidate.config.cookie_file && fs.existsSync(candidate.config.cookie_file)) {
-        try {
-            cookieDocument = normalizeBiliupCookieDocument(
-                JSON.parse(fs.readFileSync(candidate.config.cookie_file, 'utf8')),
-            )
-        } catch (error) {
-            const message = error instanceof Error ? error.message : String(error)
-            log?.warn(
-                `Invalid biliup cookie file ${candidate.config.cookie_file}, falling back if possible: ${message}`,
-            )
-        }
-    }
-
-    if (!cookieDocument) {
-        if (!credentials.sessdata || !credentials.bili_jct) {
-            if (candidate.config.cookie_file && !fs.existsSync(candidate.config.cookie_file)) {
-                throw new Error(
-                    `biliup cookie file not found: ${candidate.config.cookie_file}${browserCookieSyncError ? ` (${browserCookieSyncError.message})` : ''}`,
-                )
-            }
-            throw new Error('biliup upload requires video_upload.cookie_file or both sessdata and bili_jct')
-        }
-        cookieDocument = buildCookieDocument(credentials.sessdata, credentials.bili_jct)
-    }
-
-    fs.writeFileSync(cookieFile, JSON.stringify(cookieDocument, null, 2))
-    const preparedVideoParts = await prepareUploadVideoParts(candidate, uploadDir, log)
-    log?.info(
-        `Prepared biliup metadata for ${article.a_id}: title_length=${candidate.title.length} title_hash=${createHash(
-            'sha256',
-        )
-            .update(candidate.title)
-            .digest('hex')
-            .slice(0, 12)}`,
-    )
-    log?.info(
-        `Prepared biliup video parts for ${article.a_id}: requested=${candidate.videoPaths.length} actual=${
-            preparedVideoParts.length
-        } titles=${preparedVideoParts
-            .map((part, index) => path.basename(part.stagedPath) || `part-${index + 1}`)
-            .join(',')}`,
-    )
-
-    const args = [
-        candidate.config.helper_path,
-        '--cookie-file',
-        cookieFile,
-        '--title',
-        candidate.title,
-        '--desc',
-        candidate.description,
-        '--source-url',
-        candidate.sourceUrl,
-        '--tid',
-        String(candidate.config.tid),
-        '--threads',
-        String(candidate.config.threads),
-        '--submit-api',
-        candidate.config.submit_api,
-        '--line',
-        candidate.config.line,
-        '--copyright',
-        String(candidate.config.copyright),
-    ]
-
-    for (const tag of candidate.config.tags) {
-        args.push('--tag', tag)
-    }
-    if (candidate.coverPath) {
-        args.push('--cover', candidate.coverPath)
-    }
-    args.push('--')
-    args.push(...preparedVideoParts.map((part) => part.stagedPath))
-
-    log?.info(`Uploading video with biliup for ${article.a_id}: ${candidate.videoPaths.length} file(s)`)
-
     const stdoutChunks: string[] = []
     const stderrChunks: string[] = []
 
-    await new Promise<void>((resolve, reject) => {
-        const child = spawn(candidate.config.python_path, args, {
-            cwd: uploadDir,
-            env: {
-                ...process.env,
-                PYTHONUNBUFFERED: '1',
-            },
-        })
-
-        child.stdout.on('data', (chunk) => {
-            const text = chunk.toString()
-            stdoutChunks.push(text)
-            text.trim() && log?.debug(`[biliup] ${text.trim()}`)
-        })
-        child.stderr.on('data', (chunk) => {
-            const text = chunk.toString()
-            stderrChunks.push(text)
-            text.trim() && log?.warn(`[biliup] ${text.trim()}`)
-        })
-        child.on('error', (error) => reject(error))
-        child.on('close', (code) => {
-            if (code === 0) {
-                resolve()
-                return
+    try {
+        if (candidate.config.browser_cookie_sync && candidate.config.cookie_file) {
+            try {
+                await runBrowserCookieSync(candidate.config, log)
+            } catch (error) {
+                browserCookieSyncError = error instanceof Error ? error : new Error(String(error))
+                log?.warn(
+                    `Biliup browser cookie sync failed, will try fallback credentials: ${browserCookieSyncError.message}`,
+                )
             }
-            reject(
-                new Error(
-                    `biliup exited with code ${code}: ${stderrChunks.join('').trim() || stdoutChunks.join('').trim()}`,
-                ),
+        }
+
+        let cookieDocument: BiliupCookieDocument | null = null
+        if (candidate.config.cookie_file && fs.existsSync(candidate.config.cookie_file)) {
+            try {
+                cookieDocument = normalizeBiliupCookieDocument(
+                    JSON.parse(fs.readFileSync(candidate.config.cookie_file, 'utf8')),
+                )
+            } catch (error) {
+                const message = error instanceof Error ? error.message : String(error)
+                log?.warn(
+                    `Invalid biliup cookie file ${candidate.config.cookie_file}, falling back if possible: ${message}`,
+                )
+            }
+        }
+
+        if (!cookieDocument) {
+            if (!credentials.sessdata || !credentials.bili_jct) {
+                if (candidate.config.cookie_file && !fs.existsSync(candidate.config.cookie_file)) {
+                    throw new Error(
+                        `biliup cookie file not found: ${candidate.config.cookie_file}${browserCookieSyncError ? ` (${browserCookieSyncError.message})` : ''}`,
+                    )
+                }
+                throw new Error('biliup upload requires video_upload.cookie_file or both sessdata and bili_jct')
+            }
+            cookieDocument = buildCookieDocument(credentials.sessdata, credentials.bili_jct)
+        }
+
+        fs.writeFileSync(cookieFile, JSON.stringify(cookieDocument, null, 2))
+        const preparedVideoParts = await prepareUploadVideoParts(candidate, uploadDir, log)
+        log?.info(
+            `Prepared biliup metadata for ${article.a_id}: title_length=${candidate.title.length} title_hash=${createHash(
+                'sha256',
             )
+                .update(candidate.title)
+                .digest('hex')
+                .slice(0, 12)}`,
+        )
+        log?.info(
+            `Prepared biliup video parts for ${article.a_id}: requested=${candidate.videoPaths.length} actual=${
+                preparedVideoParts.length
+            } titles=${preparedVideoParts
+                .map((part, index) => path.basename(part.stagedPath) || `part-${index + 1}`)
+                .join(',')}`,
+        )
+
+        const args = [
+            candidate.config.helper_path,
+            '--cookie-file',
+            cookieFile,
+            '--title',
+            candidate.title,
+            '--desc',
+            candidate.description,
+            '--source-url',
+            candidate.sourceUrl,
+            '--tid',
+            String(candidate.config.tid),
+            '--threads',
+            String(candidate.config.threads),
+            '--submit-api',
+            candidate.config.submit_api,
+            '--line',
+            candidate.config.line,
+            '--copyright',
+            String(candidate.config.copyright),
+        ]
+
+        for (const tag of candidate.config.tags) {
+            args.push('--tag', tag)
+        }
+        if (candidate.coverPath) {
+            args.push('--cover', candidate.coverPath)
+        }
+        args.push('--')
+        args.push(...preparedVideoParts.map((part) => part.stagedPath))
+
+        log?.info(`Uploading video with biliup for ${article.a_id}: ${candidate.videoPaths.length} file(s)`)
+
+        await new Promise<void>((resolve, reject) => {
+            const child = spawn(candidate.config.python_path, args, {
+                cwd: uploadDir,
+                env: {
+                    ...process.env,
+                    PYTHONUNBUFFERED: '1',
+                },
+            })
+
+            child.stdout.on('data', (chunk) => {
+                const text = chunk.toString()
+                stdoutChunks.push(text)
+                text.trim() && log?.debug(`[biliup] ${text.trim()}`)
+            })
+            child.stderr.on('data', (chunk) => {
+                const text = chunk.toString()
+                stderrChunks.push(text)
+                text.trim() && log?.warn(`[biliup] ${text.trim()}`)
+            })
+            child.on('error', (error) => reject(error))
+            child.on('close', (code) => {
+                if (code === 0) {
+                    resolve()
+                    return
+                }
+                reject(
+                    new Error(
+                        `biliup exited with code ${code}: ${stderrChunks.join('').trim() || stdoutChunks.join('').trim()}`,
+                    ),
+                )
+            })
         })
-    }).finally(() => {
+    } finally {
         try {
             fs.rmSync(cookieFile, { force: true })
             fs.rmSync(uploadDir, { recursive: true, force: true })
         } catch {}
-    })
+    }
 
     const stdout = stdoutChunks.join('')
     const stderr = stderrChunks.join('')

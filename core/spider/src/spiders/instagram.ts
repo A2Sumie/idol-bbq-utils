@@ -1051,7 +1051,28 @@ namespace InsApiJsonParser {
     // are flaky, and a null cached for an hour guarantees avatar-less posts for
     // an hour. Retry misses quickly instead.
     const AVATAR_CACHE_MISS_TTL_MS = 60_000
+    const AVATAR_CACHE_MAX_ENTRIES = 512
     const AVATAR_CACHE = new Map<string, { url: string | null; expiresAt: number }>()
+
+    function setAvatarCache(handle: string, url: string | null, ttlMs: number) {
+        const now = Date.now()
+        AVATAR_CACHE.delete(handle)
+        AVATAR_CACHE.set(handle, { url, expiresAt: now + ttlMs })
+        if (AVATAR_CACHE.size > AVATAR_CACHE_MAX_ENTRIES) {
+            for (const [key, entry] of AVATAR_CACHE) {
+                if (entry.expiresAt <= now) {
+                    AVATAR_CACHE.delete(key)
+                }
+            }
+            while (AVATAR_CACHE.size > AVATAR_CACHE_MAX_ENTRIES) {
+                const oldestKey = AVATAR_CACHE.keys().next().value
+                if (oldestKey === undefined) {
+                    break
+                }
+                AVATAR_CACHE.delete(oldestKey)
+            }
+        }
+    }
 
     // ---------------------------------------------------------------------
     // X-IG-WWW-Claim replay (app session self-healing parity, intel §1.2).
@@ -1116,13 +1137,13 @@ namespace InsApiJsonParser {
         const cachedProfileUrl = profileUrl ? readCachedProfilePayload(profileUrl) : null
         const fromCapturedPayload = cachedProfileUrl ? avatarFromProfilePayload(cachedProfileUrl) : null
         if (fromCapturedPayload) {
-            AVATAR_CACHE.set(handle, { url: fromCapturedPayload, expiresAt: Date.now() + AVATAR_CACHE_TTL_MS })
+            setAvatarCache(handle, fromCapturedPayload, AVATAR_CACHE_TTL_MS)
             return fromCapturedPayload
         }
         // Global per-origin breaker: when the session is dead, every handle's
         // probe fails; trip once and stop hammering for the block window.
         if (isDomainBlocked(INSTAGRAM_WEB_ORIGIN)) {
-            AVATAR_CACHE.set(handle, { url: null, expiresAt: Date.now() + AVATAR_CACHE_MISS_TTL_MS })
+            setAvatarCache(handle, null, AVATAR_CACHE_MISS_TTL_MS)
             return null
         }
         let url: unknown = null
@@ -1175,10 +1196,7 @@ namespace InsApiJsonParser {
         } else {
             recordDomainFailure(INSTAGRAM_WEB_ORIGIN)
         }
-        AVATAR_CACHE.set(handle, {
-            url: normalized,
-            expiresAt: Date.now() + (normalized ? AVATAR_CACHE_TTL_MS : AVATAR_CACHE_MISS_TTL_MS),
-        })
+        setAvatarCache(handle, normalized, normalized ? AVATAR_CACHE_TTL_MS : AVATAR_CACHE_MISS_TTL_MS)
         return normalized
     }
 

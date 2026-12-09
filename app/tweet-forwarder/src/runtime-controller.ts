@@ -173,6 +173,10 @@ export class RuntimeController {
         this.mediaCacheCleanupJob = undefined
         this.runtimeHeartbeatJob?.stop()
         this.runtimeHeartbeatJob = undefined
+        if (this.showroomScheduleService) {
+            await this.showroomScheduleService.stop()
+            this.showroomScheduleService = undefined
+        }
 
         this.log.info('Cleanup completed')
     }

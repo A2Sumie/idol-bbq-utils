@@ -1886,3 +1886,26 @@ test('SpiderPools skips mutable website refresh when metadata is unchanged or fe
         ;(DB.Article as any).update = originalUpdate
     }
 })
+
+test('SpiderPools skips browser assist for YouTube when file cookies exist and deduplicates processor keys', () => {
+    const pools = new SpiderPools('/tmp/idol-bbq-utils-test-spider-pools-yt', new EventEmitter())
+
+    expect((pools as any).shouldUseBrowserAssist(undefined, Platform.YouTube, { hasCookieString: true })).toBe(false)
+    expect((pools as any).shouldUseBrowserAssist(undefined, Platform.YouTube, { hasCookieString: false })).toBe(true)
+    expect((pools as any).shouldUseBrowserAssist('api', Platform.X, { hasCookieString: true })).toBe(true)
+    expect((pools as any).shouldUseBrowserAssist(undefined, Platform.Website, { hasCookieString: true })).toBe(true)
+
+    const keyA = (pools as any).buildProcessorCacheKey({
+        id: 'translator-1',
+        name: 'Gemini',
+        provider: 'gemini',
+        cfg_processor: { model: 'gemini-2.5-flash' },
+    })
+    const keyB = (pools as any).buildProcessorCacheKey({
+        id: 'translator-1',
+        name: 'Gemini',
+        provider: 'gemini',
+        cfg_translator: { model: 'gemini-2.5-flash' },
+    })
+    expect(keyA).toBe(keyB)
+})

@@ -101,7 +101,7 @@ RUN printf '%s\n' "$BUILD_COMMIT" > /app/build-commit \
 USER bun
 
 ENV NO_SANDBOX=true
-ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/google-chrome-stable
+ENV PUPPETEER_EXECUTABLE_PATH=/opt/google/chrome/chrome
 ENV DATABASE_URL="file:/app/data.db"
 ENV FONTS_DIR=/app/assets/fonts
 ENV ENABLE_XVFB=1

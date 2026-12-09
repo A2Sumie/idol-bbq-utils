@@ -2311,3 +2311,41 @@ test('img-tag text keeps the official account body in the message, not only in t
     const site = (service as any).resolveImgTagText({ ...base, platform: Platform.Website, u_id: '22/7:official-news', username: '22/7 Official News' }, {})
     expect(site).toBe('Website 22/7 Official News')
 })
+
+test('RenderService mediaReadCache enforces entry/byte bounds and TTL', () => {
+    const service = new RenderService()
+    const tempDir = mkdtempSync(path.join(os.tmpdir(), 'render-media-cache-test-'))
+    // Valid minimal 1x1 PNG header so ensureSatoriCompatibleImage keeps the file as-is.
+    const pngBytes = Buffer.from(
+        '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+        'hex',
+    )
+    try {
+        for (let i = 0; i < 40; i += 1) {
+            const file = path.join(tempDir, `img-${i}.png`)
+            writeFileSync(file, pngBytes)
+            const entry = (service as any).readMediaFileOnce(file)
+            expect(entry?.dimensions).toEqual({ width: 1, height: 1 })
+        }
+        expect((service as any).mediaReadCache.size).toBeLessThanOrEqual(32)
+        expect((service as any).mediaReadCacheBytes).toBeGreaterThan(0)
+        expect((service as any).mediaReadCacheBytes).toBeLessThanOrEqual(32 * 1024 * 1024)
+
+        // Backdate all entries past TTL; next read must prune stale entries.
+        for (const cached of (service as any).mediaReadCache.values()) {
+            cached.cachedAt = Date.now() - 20 * 60 * 1000
+        }
+        const freshFile = path.join(tempDir, 'fresh.png')
+        writeFileSync(freshFile, pngBytes)
+        ;(service as any).readMediaFileOnce(freshFile)
+        expect((service as any).mediaReadCache.size).toBe(1)
+
+        // Failure cache helper bounds direct yt-dlp failure writes too.
+        for (let i = 0; i < 1050; i += 1) {
+            ;(service as any).recordMediaDownloadFailureKey(`ytdlp:https://example.com/v/${i}`)
+        }
+        expect((service as any).mediaDownloadFailureCache.size).toBeLessThanOrEqual(1000)
+    } finally {
+        rmSync(tempDir, { recursive: true, force: true })
+    }
+})

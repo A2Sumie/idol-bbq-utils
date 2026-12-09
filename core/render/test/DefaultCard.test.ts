@@ -798,6 +798,10 @@ test('dynamic asset loader can run in deterministic no-remote mode', async () =>
         const fallbackFonts = await loadDynamicAsset('twemoji', 'unknown', 'ᓚᘏᗢ')
         expect(fallbackFonts).toBeArray()
         expect((fallbackFonts as any[])[0]?.name).toBe('Unifont')
+        // Repeated bundled fallback resolutions must share one read-only font Buffer
+        // instead of reading multi-MB Unifont copies per distinct text cache key.
+        expect((jaFallbackFonts as any[])[0]?.data).toBe((zhFallbackFonts as any[])[0]?.data)
+        expect((jaFallbackFonts as any[])[0]?.data).toBe((fallbackFonts as any[])[0]?.data)
     } finally {
         if (previousRemoteAssets === undefined) {
             delete process.env.RENDER_REMOTE_ASSETS
@@ -805,5 +809,38 @@ test('dynamic asset loader can run in deterministic no-remote mode', async () =>
             process.env.RENDER_REMOTE_ASSETS = previousRemoteAssets
         }
         globalThis.fetch = previousFetch
+    }
+})
+
+test('ImgConverter renders a valid PNG without scanning system fonts in Resvg', async () => {
+    const previousRemoteAssets = process.env.RENDER_REMOTE_ASSETS
+    process.env.RENDER_REMOTE_ASSETS = '0'
+    try {
+        const converter = new ImgConverter()
+        const png = await converter.articleToImg({
+            a_id: 'resvg-no-sysfonts-1',
+            u_id: '227_staff',
+            username: '22/7(ナナブンノニジュウニ)',
+            created_at: 1790824065,
+            content: 'Resvg 无系统字体扫描测试 12345',
+            translation: '测试译文',
+            url: 'https://x.com/227_staff/status/resvg-no-sysfonts-1',
+            type: 'tweet',
+            has_media: false,
+            media: [],
+            ref: null,
+            u_avatar: null,
+            platform: Platform.X,
+            extra: null,
+        } as any)
+        const size = readPngSize(Buffer.from(png))
+        expect(size.width).toBeGreaterThan(500)
+        expect(size.height).toBeGreaterThan(100)
+    } finally {
+        if (previousRemoteAssets === undefined) {
+            delete process.env.RENDER_REMOTE_ASSETS
+        } else {
+            process.env.RENDER_REMOTE_ASSETS = previousRemoteAssets
+        }
     }
 })

@@ -972,3 +972,35 @@ test('YouTube detailParser decodes percent-encoded owner handles', () => {
     expect(detail.owner_handle).toBe('YouTubeベルガモチャンネル')
     expect(detail.members_only).toBe(false)
 })
+
+test('YoutubeSpider crawls channels without a Puppeteer Page when cookieString is provided', async () => {
+    const originalDownload = HTTPClient.download_webpage
+    const capturedCookies: string[] = []
+    ;(HTTPClient as any).download_webpage = async (url: string, headers?: Record<string, string>) => {
+        capturedCookies.push(headers?.cookie || '')
+        if (url.includes('/videos?')) {
+            return new Response(buildYoutubeInitialData(videosFixture))
+        }
+        if (url.includes('/shorts?')) {
+            return new Response(buildYoutubeInitialData({ header: channelHeaderFixture }))
+        }
+        return new Response(buildYoutubeDetailHtml('bBRUMp_WNUU'))
+    }
+
+    const spider = new YoutubeSpider()
+    try {
+        const articles = await spider.crawl('https://www.youtube.com/@anime-english-club', undefined, 'yt-no-page', {
+            cookieString: 'SAPISID=test; SID=demo',
+            hydrate_limit: 1,
+        })
+        expect(articles.length).toBe(1)
+        expect(articles[0]?.a_id).toBe('bBRUMp_WNUU')
+        expect(capturedCookies[0]).toBe('SAPISID=test; SID=demo')
+
+        await expect(spider.crawl('https://www.youtube.com/@anime-english-club', undefined, 'yt-no-cookie')).rejects.toThrow(
+            'YouTube spider requires a Page instance',
+        )
+    } finally {
+        ;(HTTPClient as any).download_webpage = originalDownload
+    }
+})

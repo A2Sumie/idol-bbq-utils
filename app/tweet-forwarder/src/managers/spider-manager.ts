@@ -28,7 +28,7 @@ import { delay } from '@/utils/time'
 import { shuffle } from 'lodash'
 import crypto from 'crypto'
 import dayjs from 'dayjs'
-import { BrowserSessionPool } from '@/services/browser-session-pool'
+import { BrowserSessionPool, closePageSafely } from '@/services/browser-session-pool'
 import { resolveConfiguredCookieFilePath } from '@/services/cookie-file-path-service'
 import { InstagramLiveRelayService } from '@/services/instagram-live-relay-service'
 import { normalizeCronSecond } from '@/utils/cron'
@@ -1248,17 +1248,7 @@ class SpiderPools extends BaseCompatibleModel {
         let processor: BaseProcessor | undefined
         const processor_cfg = (cfg_crawler as any).processor || (cfg_crawler as any).translator
         if (processor_cfg) {
-            const processorCacheKey = crypto
-                .createHash('md5')
-                .update(
-                    JSON.stringify({
-                        id: processor_cfg.id,
-                        name: processor_cfg.name,
-                        provider: processor_cfg.provider,
-                        cfg_processor: processor_cfg.cfg_processor || processor_cfg.cfg_translator,
-                    }),
-                )
-                .digest('hex')
+            const processorCacheKey = this.buildProcessorCacheKey(processor_cfg)
             processor = this.processors.get(processorCacheKey)
             if (!processor) {
                 processor = await processorRegistry.create(
@@ -1290,7 +1280,9 @@ class SpiderPools extends BaseCompatibleModel {
             userAgent: cfg_crawler.user_agent,
             viewport: browserRequest.viewport,
         })
-        const needsBrowser = this.shouldUseBrowserAssist(crawl_engine, spiderPlugin.platform)
+        const needsBrowser = this.shouldUseBrowserAssist(crawl_engine, spiderPlugin.platform, {
+            hasCookieString: Boolean(cookieString),
+        })
         const waitTime = this.resolveWaitTime(
             cfg_crawler.interval_time || {
                 min: 0,
@@ -1362,7 +1354,7 @@ class SpiderPools extends BaseCompatibleModel {
             )
         } finally {
             if (page) {
-                await page.close().catch(() => null)
+                await closePageSafely(page)
             }
         }
     }
@@ -1480,11 +1472,6 @@ class SpiderPools extends BaseCompatibleModel {
             origin,
             paths,
         })
-        // TODO: configurable id
-        const crawler_batch_id = crypto
-            .createHash('md5')
-            .update(`${websites.join(',')}`)
-            .digest('hex')
 
         // shuffle it for avoiding bot detection
         websites = shuffle(websites)
@@ -1510,7 +1497,8 @@ class SpiderPools extends BaseCompatibleModel {
         let processor: BaseProcessor | undefined = undefined
         if (_processor) {
             const processor_cfg = _processor as any
-            processor = this.processors.get(crawler_batch_id)
+            const processorCacheKey = this.buildProcessorCacheKey(processor_cfg)
+            processor = this.processors.get(processorCacheKey)
             if (!processor) {
                 try {
                     processor = await processorRegistry.create(
@@ -1519,7 +1507,7 @@ class SpiderPools extends BaseCompatibleModel {
                         this.log,
                         processor_cfg.cfg_processor || processor_cfg.cfg_translator, // compatibility
                     )
-                    this.processors.set(crawler_batch_id, processor)
+                    this.processors.set(processorCacheKey, processor)
                     ctx.log?.info(`Processor instance created for ${processor_cfg.provider}`)
                 } catch (e) {
                     ctx.log?.warn(`Processor not found for ${processor_cfg.provider}: ${e}`)
@@ -1601,7 +1589,12 @@ class SpiderPools extends BaseCompatibleModel {
                         })
                         continue
                     }
-                    const needsBrowser = this.shouldUseBrowserAssist(crawl_engine, spiderPlugin.platform)
+                    const fileCookieString = fileCookies
+                        ? buildCookieHeaderForHost(fileCookies, url.hostname) || undefined
+                        : undefined
+                    const needsBrowser = this.shouldUseBrowserAssist(crawl_engine, spiderPlugin.platform, {
+                        hasCookieString: Boolean(fileCookieString),
+                    })
                     const waitTime = this.resolveWaitTime(interval_time)
 
                     const nextPageKey = needsBrowser
@@ -1618,14 +1611,14 @@ class SpiderPools extends BaseCompatibleModel {
                         : undefined
 
                     if (!needsBrowser && page) {
-                        await page.close()
+                        await closePageSafely(page)
                         page = undefined
                         pageKey = undefined
                         ctx.log?.info('Browser page closed before non-browser crawl')
                     }
 
                     if (needsBrowser && page && pageKey !== nextPageKey) {
-                        await page.close()
+                        await closePageSafely(page)
                         page = undefined
                         pageKey = undefined
                         ctx.log?.info('Browser page closed before profile switch')
@@ -1663,9 +1656,6 @@ class SpiderPools extends BaseCompatibleModel {
                         await this.primeBrowserSessionIfNeeded(page, url, nextPageKey, targetContext, ctx.log)
                     }
 
-                    const fileCookieString = fileCookies
-                        ? buildCookieHeaderForHost(fileCookies, url.hostname) || undefined
-                        : undefined
                     const sessionCookieString =
                         needsBrowser && page
                             ? await this.getBrowserCookieString(page, url).catch(() => undefined)
@@ -1754,7 +1744,7 @@ class SpiderPools extends BaseCompatibleModel {
             }
         } finally {
             if (page) {
-                await page.close()
+                await closePageSafely(page)
                 ctx.log?.info('Browser page closed')
             }
         }
@@ -2057,8 +2047,22 @@ class SpiderPools extends BaseCompatibleModel {
                 },
             }
         } finally {
-            await page.close().catch(() => null)
+            await closePageSafely(page)
         }
+    }
+
+    private buildProcessorCacheKey(processor_cfg: any) {
+        return crypto
+            .createHash('md5')
+            .update(
+                JSON.stringify({
+                    id: processor_cfg.id,
+                    name: processor_cfg.name,
+                    provider: processor_cfg.provider,
+                    cfg_processor: processor_cfg.cfg_processor || processor_cfg.cfg_translator,
+                }),
+            )
+            .digest('hex')
     }
 
     private resolveBrowserRequest(cfg_crawler: Crawler['cfg_crawler'] | undefined, url: URL, platform: Platform) {
@@ -2090,9 +2094,20 @@ class SpiderPools extends BaseCompatibleModel {
         }
     }
 
-    private shouldUseBrowserAssist(crawl_engine: string | undefined, platform: Platform) {
+    private shouldUseBrowserAssist(
+        crawl_engine: string | undefined,
+        platform: Platform,
+        options?: { hasCookieString?: boolean },
+    ) {
         if (platform === Platform.Website) {
             return true
+        }
+
+        // YouTube fetches channel tabs and video details over HTTP using the cookie jar
+        // maintained by yt-dlp; spinning up a headed Chrome profile just to read empty
+        // tabs wastes ~800 MiB of RAM when file cookies are already available.
+        if (platform === Platform.YouTube && options?.hasCookieString) {
+            return false
         }
 
         if (!crawl_engine || crawl_engine === 'browser') {
@@ -2188,6 +2203,20 @@ class SpiderPools extends BaseCompatibleModel {
             classification,
             message,
         })
+        if (this.riskCooldowns.size > 128) {
+            for (const [cooldownKey, cooldown] of this.riskCooldowns) {
+                if (cooldown.expiresAt <= now) {
+                    this.riskCooldowns.delete(cooldownKey)
+                }
+            }
+        }
+        if (this.cooldownEscalations.size > 128) {
+            for (const [escalationKey, escalation] of this.cooldownEscalations) {
+                if (now - escalation.lastSetAt >= 24 * 60 * 60 * 1000) {
+                    this.cooldownEscalations.delete(escalationKey)
+                }
+            }
+        }
     }
 
     private resolveWaitTime(interval_time: NonNullable<Crawler['cfg_crawler']>['interval_time']) {

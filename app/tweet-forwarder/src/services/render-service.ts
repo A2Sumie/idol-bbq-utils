@@ -154,11 +154,20 @@ export class RenderService {
     private mediaDownloadFailureCache = new Map<string, number>()
     private mediaReadCache = new Map<
         string,
-        { mtimeMs: number; entry: { dataUrl: string; dimensions: { width: number; height: number } | null } }
+        {
+            mtimeMs: number
+            cachedAt: number
+            bytes: number
+            entry: { dataUrl: string; dimensions: { width: number; height: number } | null }
+        }
     >()
+    private mediaReadCacheBytes = 0
     private cardRenderCache = new Map<string, Buffer>()
     private static readonly MEDIA_FAILURE_CACHE_MS = 30 * 60 * 1000
     private static readonly MEDIA_FAILURE_CACHE_LIMIT = 1000
+    private static readonly MEDIA_READ_CACHE_MAX_ENTRIES = 32
+    private static readonly MEDIA_READ_CACHE_MAX_BYTES = 32 * 1024 * 1024
+    private static readonly MEDIA_READ_CACHE_TTL_MS = 10 * 60 * 1000
     private static readonly CARD_RENDER_CACHE_LIMIT = 16
 
     private isMediaDownloadCachedFailed(url: string): boolean {
@@ -174,6 +183,26 @@ export class RenderService {
         return true
     }
 
+    private recordMediaDownloadFailureKey(key: string) {
+        const now = Date.now()
+        this.mediaDownloadFailureCache.delete(key)
+        this.mediaDownloadFailureCache.set(key, now + RenderService.MEDIA_FAILURE_CACHE_MS)
+        if (this.mediaDownloadFailureCache.size > RenderService.MEDIA_FAILURE_CACHE_LIMIT) {
+            for (const [candidateKey, until] of this.mediaDownloadFailureCache) {
+                if (until <= now) {
+                    this.mediaDownloadFailureCache.delete(candidateKey)
+                }
+            }
+            while (this.mediaDownloadFailureCache.size > RenderService.MEDIA_FAILURE_CACHE_LIMIT) {
+                const oldestKey = this.mediaDownloadFailureCache.keys().next().value
+                if (oldestKey === undefined) {
+                    break
+                }
+                this.mediaDownloadFailureCache.delete(oldestKey)
+            }
+        }
+    }
+
     private cacheMediaDownloadFailure(url: string, error: unknown) {
         const message = error instanceof Error ? error.message : String(error)
         const statusMatch = message.match(/(\d{3})/)
@@ -186,13 +215,7 @@ export class RenderService {
         // the same dead image re-burn requests (and bloat this cache) each time
         // the spider re-captures the post. Normalized, one image = one memory.
         const key = normalizeInstagramMediaUrlForCache(url)
-        this.mediaDownloadFailureCache.set(key, Date.now() + RenderService.MEDIA_FAILURE_CACHE_MS)
-        if (this.mediaDownloadFailureCache.size > RenderService.MEDIA_FAILURE_CACHE_LIMIT) {
-            const oldest = Array.from(this.mediaDownloadFailureCache.entries()).sort((a, b) => a[1] - b[1])[0]
-            if (oldest) {
-                this.mediaDownloadFailureCache.delete(oldest[0])
-            }
-        }
+        this.recordMediaDownloadFailureKey(key)
     }
 
     /**
@@ -935,6 +958,34 @@ export class RenderService {
         }
     }
 
+    private deleteMediaReadCacheEntry(filePath: string) {
+        const existing = this.mediaReadCache.get(filePath)
+        if (!existing) {
+            return
+        }
+        this.mediaReadCache.delete(filePath)
+        this.mediaReadCacheBytes = Math.max(0, this.mediaReadCacheBytes - existing.bytes)
+    }
+
+    private pruneMediaReadCache(now: number, reserveBytes = 0) {
+        for (const [key, item] of this.mediaReadCache) {
+            if (now - item.cachedAt > RenderService.MEDIA_READ_CACHE_TTL_MS) {
+                this.deleteMediaReadCacheEntry(key)
+            }
+        }
+        while (
+            this.mediaReadCache.size > 0 &&
+            (this.mediaReadCache.size >= RenderService.MEDIA_READ_CACHE_MAX_ENTRIES ||
+                this.mediaReadCacheBytes + reserveBytes > RenderService.MEDIA_READ_CACHE_MAX_BYTES)
+        ) {
+            const oldestKey = this.mediaReadCache.keys().next().value
+            if (oldestKey === undefined) {
+                break
+            }
+            this.deleteMediaReadCacheEntry(oldestKey)
+        }
+    }
+
     private readMediaFileOnce(
         filePath: string,
     ): { dataUrl: string; dimensions: { width: number; height: number } | null } | null {
@@ -942,11 +993,18 @@ export class RenderService {
         try {
             mtimeMs = statSync(filePath).mtimeMs
         } catch {
+            this.deleteMediaReadCacheEntry(filePath)
             return null
         }
+        const now = Date.now()
         const cached = this.mediaReadCache.get(filePath)
-        if (cached && cached.mtimeMs === mtimeMs) {
-            return cached.entry
+        if (cached) {
+            if (cached.mtimeMs === mtimeMs && now - cached.cachedAt <= RenderService.MEDIA_READ_CACHE_TTL_MS) {
+                this.mediaReadCache.delete(filePath)
+                this.mediaReadCache.set(filePath, cached)
+                return cached.entry
+            }
+            this.deleteMediaReadCacheEntry(filePath)
         }
         // Transcode formats satori cannot load (e.g. WebP-in-.jpg thumbnails) before inlining;
         // the extension alone is not a reliable content indicator.
@@ -958,12 +1016,11 @@ export class RenderService {
             dataUrl: `data:${mime};base64,${buffer.toString('base64')}`,
             dimensions: this.parsePngDimensions(buffer) || this.parseJpegDimensions(buffer),
         }
-        this.mediaReadCache.set(filePath, { mtimeMs, entry })
-        if (this.mediaReadCache.size > 256) {
-            const oldest = Array.from(this.mediaReadCache.entries()).sort((a, b) => a[1].mtimeMs - b[1].mtimeMs)[0]
-            if (oldest) {
-                this.mediaReadCache.delete(oldest[0])
-            }
+        const bytes = entry.dataUrl.length
+        if (bytes <= RenderService.MEDIA_READ_CACHE_MAX_BYTES) {
+            this.pruneMediaReadCache(now, bytes)
+            this.mediaReadCache.set(filePath, { mtimeMs, cachedAt: now, bytes, entry })
+            this.mediaReadCacheBytes += bytes
         }
         return entry
     }
@@ -1593,10 +1650,7 @@ export class RenderService {
                                 } catch (error) {
                                     const message = error instanceof Error ? error.message : String(error)
                                     if (/403|Forbidden|blocked|confirm your age|Sign in/i.test(message)) {
-                                        this.mediaDownloadFailureCache.set(
-                                            ytDlpCacheKey,
-                                            Date.now() + RenderService.MEDIA_FAILURE_CACHE_MS,
-                                        )
+                                        this.recordMediaDownloadFailureKey(ytDlpCacheKey)
                                     }
                                 }
                             }

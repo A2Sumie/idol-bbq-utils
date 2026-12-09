@@ -16,7 +16,38 @@ const TRANSPARENT_SVG_DATA_URL = `data:image/svg+xml;base64,${Buffer.from(
     'utf8',
 ).toString('base64')}`
 
-function withCache(fn: Function, maxEntries = 300) {
+const REMOTE_FONT_FETCH_TIMEOUT_MS = 10_000
+const fontFileBufferCache = new Map<string, Buffer>()
+const fontManifestCache = new Map<string, FontConfig[]>()
+
+function readCachedFontFile(filePath: string): Buffer | null {
+    const cached = fontFileBufferCache.get(filePath)
+    if (cached) {
+        return cached
+    }
+    try {
+        const data = fs.readFileSync(filePath)
+        if (!isSupportedOpenTypeFont(data)) {
+            return null
+        }
+        fontFileBufferCache.set(filePath, data)
+        return data
+    } catch {
+        return null
+    }
+}
+
+function readCachedFontManifest(fontsDir: string): FontConfig[] {
+    const cached = fontManifestCache.get(fontsDir)
+    if (cached) {
+        return cached
+    }
+    const fonts = JSON.parse(fs.readFileSync(`${fontsDir}/fonts.json`, 'utf-8')) as FontConfig[]
+    fontManifestCache.set(fontsDir, fonts)
+    return fonts
+}
+
+function withCache(fn: Function, maxEntries = 128) {
     const cache = new Map()
     return async (...args: string[]) => {
         const key = args.join(':')
@@ -196,6 +227,7 @@ async function fetchFont(text: string, font: string, weight: number = 400): Prom
                 'User-Agent':
                     'Mozilla/5.0 (Macintosh; U; Intel Mac OS X 10_6_8; de-at) AppleWebKit/533.21.1 (KHTML, like Gecko) Version/5.0.5 Safari/533.21.1',
             },
+            signal: AbortSignal.timeout(REMOTE_FONT_FETCH_TIMEOUT_MS),
         })
     ).text()
 
@@ -203,7 +235,9 @@ async function fetchFont(text: string, font: string, weight: number = 400): Prom
 
     if (!resource || !resource[1]) return null
 
-    const res = await fetch(resource[1])
+    const res = await fetch(resource[1], {
+        signal: AbortSignal.timeout(REMOTE_FONT_FETCH_TIMEOUT_MS),
+    })
     const buffer = await res.arrayBuffer()
 
     return isSupportedOpenTypeFont(buffer) ? buffer : null
@@ -266,25 +300,26 @@ async function loadGoogleFont(fonts: string[], text: string) {
 // ref: https://github.com/vercel/satori/blob/78182f836b67fff48f9b6e77b7251382c2779559/playground/pages/index.tsx#L97
 function loadBundledFallbackFont(name: string): Font | null {
     const fontsDir = process.env.FONTS_DIR || './assets/fonts'
-    const fonts: FontConfig[] = JSON.parse(fs.readFileSync(`${fontsDir}/fonts.json`, 'utf-8'))
+    let fonts: FontConfig[]
+    try {
+        fonts = readCachedFontManifest(fontsDir)
+    } catch {
+        return null
+    }
     const font = fonts.find((candidate) => candidate.name === name && candidate.weight === 400)
     if (!font) {
         return null
     }
 
-    try {
-        const data = fs.readFileSync(`${fontsDir}/${font.font_file_name}`)
-        if (!isSupportedOpenTypeFont(data)) {
-            return null
-        }
-        return {
-            name: font.name,
-            data,
-            weight: font.weight,
-            style: font.style,
-        }
-    } catch {
+    const data = readCachedFontFile(`${fontsDir}/${font.font_file_name}`)
+    if (!data) {
         return null
+    }
+    return {
+        name: font.name,
+        data,
+        weight: font.weight,
+        style: font.style,
     }
 }
 
@@ -420,27 +455,23 @@ class ImgConverter {
     private cachedFontOptions: Font[] | null = null
     constructor() {
         const fontsDir = process.env.FONTS_DIR || './assets/fonts'
-        const fonts: FontConfig[] = JSON.parse(fs.readFileSync(`${fontsDir}/fonts.json`, 'utf-8'))
-        this.fonts = fonts
+        this.fonts = readCachedFontManifest(fontsDir)
     }
 
     private loadBundledFonts(): Font[] {
+        const fontsDir = process.env.FONTS_DIR || './assets/fonts'
         return this.fonts
             .filter((font) => !BASE_FONT_EXCLUDED_NAMES.has(font.name))
             .map((font) => {
-                try {
-                    const data = fs.readFileSync(`${process.env.FONTS_DIR || './assets/fonts'}/${font.font_file_name}`)
-                    if (!isSupportedOpenTypeFont(data)) {
-                        return undefined
-                    }
-                    return {
-                        name: font.name,
-                        data,
-                        weight: font.weight,
-                        style: font.style,
-                    }
-                } catch (e) {
+                const data = readCachedFontFile(`${fontsDir}/${font.font_file_name}`)
+                if (!data) {
                     return undefined
+                }
+                return {
+                    name: font.name,
+                    data,
+                    weight: font.weight,
+                    style: font.style,
                 }
             })
             .filter(Boolean) as Font[]
@@ -452,19 +483,15 @@ class ImgConverter {
             if (!path) {
                 return undefined
             }
-            try {
-                const data = fs.readFileSync(path)
-                if (!isSupportedOpenTypeFont(data)) {
-                    return undefined
-                }
-                return {
-                    name: font.name,
-                    data,
-                    weight: font.weight,
-                    style: font.style,
-                }
-            } catch {
+            const data = readCachedFontFile(path)
+            if (!data) {
                 return undefined
+            }
+            return {
+                name: font.name,
+                data,
+                weight: font.weight,
+                style: font.style,
             }
         }).filter(Boolean) as Font[]
     }
@@ -504,16 +531,24 @@ class ImgConverter {
             tailwindConfig,
         })
         const fontsDir = process.env.FONTS_DIR || './assets/fonts'
+        // Satori converts text to SVG <path> elements, so Resvg normally has no
+        // <text> nodes to lay out. Scanning system fonts (e.g. ~300 MiB Noto CJK
+        // TTCs) on every Resvg construction leaks hundreds of MiB of native RSS.
+        const hasTextElement = /<text[\s>]/i.test(svg)
         const resvg = new Resvg(svg, {
             fitTo: {
                 mode: 'width',
                 value: Math.round(CARD_WIDTH * resolveRasterScale(article, height)),
             },
-            font: {
-                fontDirs: [fontsDir],
-                loadSystemFonts: true,
-                defaultFontFamily: 'Noto Sans',
-            },
+            font: hasTextElement
+                ? {
+                      fontDirs: [fontsDir],
+                      loadSystemFonts: false,
+                      defaultFontFamily: 'Noto Sans',
+                  }
+                : {
+                      loadSystemFonts: false,
+                  },
         })
         const data = resvg.render()
         const buffer = data.asPng()

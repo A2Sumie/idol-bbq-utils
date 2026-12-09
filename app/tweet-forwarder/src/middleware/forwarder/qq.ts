@@ -400,45 +400,46 @@ class QQForwarder extends Forwarder {
         })
         media = normalizedAttachments.media
         const mediaFileCache = new Map<string, string>()
-        const pics = await this.buildImageSegments(media, mediaFileCache)
-        const videos = await this.buildVideoSegments(media, mediaFileCache)
-        if (media.length > 0) {
-            _log?.debug(`Send text with photos..., media: ${media}`)
-            _log?.debug(`pics: ${pics}`)
-            _log?.debug(`videos: ${videos}`)
-        }
-
-        const MAX_PICS = 10
-        const picChunks = chunk(pics, MAX_PICS)
-        // OneBot video segments are much more expensive than images and NapCat
-        // commonly rejects a single message that carries several videos. Send
-        // them one per message, after text/photo messages, so thumbnail+video
-        // posts keep their existing "text first, video second" shape.
-        const MAX_VIDEOS = 1
-        const videoChunks = chunk(videos, MAX_VIDEOS)
-        const textChunks = texts.length > 0 ? texts : []
-        const n = Math.max(picChunks.length, textChunks.length)
-
-        const _res: any[] = []
-        const sendSegment = async (segments: Parameters<QQForwarder['sendWithPayload']>[0], label: string) => {
-            try {
-                const res = await this.sendWithPayload(segments)
-                _res.push(res)
-                return res
-            } catch (error) {
-                if (_res.length > 0) {
-                    throw new PartialForwarderSendError(
-                        `QQ partial send failed at ${label} after ${_res.length} visible segment(s)`,
-                        _res,
-                        label,
-                        error,
-                    )
-                }
-                throw error
-            }
-        }
 
         try {
+            const pics = await this.buildImageSegments(media, mediaFileCache)
+            const videos = await this.buildVideoSegments(media, mediaFileCache)
+            if (media.length > 0) {
+                _log?.debug(`Send text with photos..., media: ${media}`)
+                _log?.debug(`pics: ${pics}`)
+                _log?.debug(`videos: ${videos}`)
+            }
+
+            const MAX_PICS = 10
+            const picChunks = chunk(pics, MAX_PICS)
+            // OneBot video segments are much more expensive than images and NapCat
+            // commonly rejects a single message that carries several videos. Send
+            // them one per message, after text/photo messages, so thumbnail+video
+            // posts keep their existing "text first, video second" shape.
+            const MAX_VIDEOS = 1
+            const videoChunks = chunk(videos, MAX_VIDEOS)
+            const textChunks = texts.length > 0 ? texts : []
+            const n = Math.max(picChunks.length, textChunks.length)
+
+            const _res: any[] = []
+            const sendSegment = async (segments: Parameters<QQForwarder['sendWithPayload']>[0], label: string) => {
+                try {
+                    const res = await this.sendWithPayload(segments)
+                    _res.push(res)
+                    return res
+                } catch (error) {
+                    if (_res.length > 0) {
+                        throw new PartialForwarderSendError(
+                            `QQ partial send failed at ${label} after ${_res.length} visible segment(s)`,
+                            _res,
+                            label,
+                            error,
+                        )
+                    }
+                    throw error
+                }
+            }
+
             const mergedForwardConfig = this.normalizeMergedForwardConfig(props)
             if (mergedForwardConfig.enabled) {
                 const segments = [

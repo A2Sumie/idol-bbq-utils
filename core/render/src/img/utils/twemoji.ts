@@ -43,19 +43,45 @@ export const apis = {
         'https://cdn.jsdelivr.net/gh/shuding/fluentui-emoji-unicode/assets/' + code.toLowerCase() + '_flat.svg',
 }
 
-const emojiCache: Record<string, Promise<any>> = {}
+const MAX_EMOJI_CACHE_ENTRIES = 256
+const EMOJI_FETCH_TIMEOUT_MS = 10_000
+const emojiCache = new Map<string, Promise<string>>()
 
 export function loadEmoji(type: keyof typeof apis, code: string) {
-    const key = type + ':' + code
-    if (key in emojiCache) return emojiCache[key]
-
     if (!type || !apis[type]) {
         type = 'twemoji'
     }
 
-    const api = apis[type]
-    if (typeof api === 'function') {
-        return (emojiCache[key] = fetch(api(code)).then((r) => r.text()))
+    const key = `${type}:${code}`
+    const cached = emojiCache.get(key)
+    if (cached) {
+        emojiCache.delete(key)
+        emojiCache.set(key, cached)
+        return cached
     }
-    return (emojiCache[key] = fetch(`${api}${code.toUpperCase()}.svg`).then((r) => r.text()))
+
+    const api = apis[type]
+    const url = typeof api === 'function' ? api(code) : `${api}${code.toUpperCase()}.svg`
+    const pending = fetch(url, { signal: AbortSignal.timeout(EMOJI_FETCH_TIMEOUT_MS) })
+        .then((r) => {
+            if (!r.ok) {
+                throw new Error(`Emoji fetch failed (${r.status}) for ${key}`)
+            }
+            return r.text()
+        })
+        .catch((error) => {
+            if (emojiCache.get(key) === pending) {
+                emojiCache.delete(key)
+            }
+            throw error
+        })
+
+    emojiCache.set(key, pending)
+    if (emojiCache.size > MAX_EMOJI_CACHE_ENTRIES) {
+        const oldest = emojiCache.keys().next().value
+        if (oldest !== undefined) {
+            emojiCache.delete(oldest)
+        }
+    }
+    return pending
 }

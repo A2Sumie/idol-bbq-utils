@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { BrowserSessionPool } from './browser-session-pool'
+import { BrowserSessionPool, buildChromeLaunchArgs, closePageSafely } from './browser-session-pool'
 
 const originalProfileDir = process.env.BROWSER_PROFILE_DIR
 const tmpRoots = new Set<string>()
@@ -290,4 +290,125 @@ test('BrowserSessionPool keeps the browser pooled but closes the page when profi
     expect(launched).toHaveLength(1)
     expect((pool as any).sessions.size).toBe(1)
     expect(browser._state.closeCalls).toBe(0)
+})
+
+test('buildChromeLaunchArgs merges duplicate --disable-features flags and disables crash uploads', () => {
+    const args = buildChromeLaunchArgs({
+        noSandbox: true,
+        lang: 'ja-JP',
+        windowSize: { width: 1280, height: 800 },
+        extraArgs: ['--ignore-gpu-blocklist', '--disable-features=Vulkan,Translate'],
+    })
+
+    const disableFeatureArgs = args.filter((arg) => arg.startsWith('--disable-features='))
+    expect(disableFeatureArgs).toHaveLength(1)
+    expect(disableFeatureArgs[0]).toBe('--disable-features=Translate,BackForwardCache,AcceptCHFrame,MediaRouter,Vulkan')
+    expect(args).toContain('--ignore-gpu-blocklist')
+    expect(args).toContain('--disable-crash-reporter')
+    expect(args).toContain('--no-crash-upload')
+})
+
+test('BrowserSessionPool serializes concurrent callers across eviction backoff without double launching', async () => {
+    const pool = new BrowserSessionPool(path.join(os.tmpdir(), 'unused'), undefined, {
+        evictionBackoffMs: 40,
+        enforceBackoffInTest: true,
+        sweepIntervalMs: 0,
+    })
+    const first = makeFakeBrowser({ connected: true })
+    const second = makeFakeBrowser({ connected: true })
+    const launched = stubLaunch(pool, [first, second])
+
+    await pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' })
+    first._emit('disconnected')
+
+    await Promise.all([
+        pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' }),
+        pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' }),
+        pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' }),
+    ])
+
+    expect(launched).toHaveLength(2)
+    expect((pool as any).sessions.size).toBe(1)
+    await pool.closeAll()
+})
+
+test('BrowserSessionPool aborts backoff and closes mid-launch browser on closeAll', async () => {
+    const pool = new BrowserSessionPool(path.join(os.tmpdir(), 'unused'), undefined, {
+        sweepIntervalMs: 0,
+    })
+    const lateBrowser = makeFakeBrowser({ connected: true })
+    let releaseLaunch!: () => void
+    ;(pool as any).launchBrowser = async () => {
+        await new Promise<void>((resolve) => {
+            releaseLaunch = resolve
+        })
+        return lateBrowser
+    }
+
+    const pendingPage = pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' })
+    await Promise.resolve()
+
+    const closing = pool.closeAll()
+    releaseLaunch()
+
+    await expect(pendingPage).rejects.toThrow('Browser session pool is closing')
+    await closing
+    expect(lateBrowser._state.closeCalls).toBe(1)
+    expect((pool as any).sessions.size).toBe(0)
+})
+
+test('BrowserSessionPool evicts idle sessions only when no active page is open and without crash backoff', async () => {
+    const pool = new BrowserSessionPool(path.join(os.tmpdir(), 'unused'), undefined, {
+        idleTtlMs: 5_000,
+        sweepIntervalMs: 0,
+    })
+    const first = makeFakeBrowser({ connected: true })
+    const second = makeFakeBrowser({ connected: true })
+    const launched = stubLaunch(pool, [first, second])
+
+    const page = await pool.createPage({ session_profile: 'tiktok-main', browser_mode: 'headed-xvfb' })
+    // Active page open -> must NOT be evicted even if clock advances past idleTtlMs.
+    pool.sweepIdleSessions(Date.now() + 60_000)
+    expect((pool as any).sessions.size).toBe(1)
+    expect(first._state.closeCalls).toBe(0)
+
+    await page.close()
+    pool.sweepIdleSessions(Date.now() + 60_000)
+    await Promise.allSettled(Array.from((pool as any).pendingCloses.values()))
+
+    expect((pool as any).sessions.size).toBe(0)
+    expect(first._state.closeCalls).toBe(1)
+    // Graceful idle retirement must not install crash-loop backoff.
+    expect((pool as any).evictionBackoff.size).toBe(0)
+
+    await pool.createPage({ session_profile: 'tiktok-main', browser_mode: 'headed-xvfb' })
+    expect(launched).toHaveLength(2)
+    await pool.closeAll()
+})
+
+test('BrowserSessionPool recycles a session once maxPagesPerSession is reached and pages close', async () => {
+    const pool = new BrowserSessionPool(path.join(os.tmpdir(), 'unused'), undefined, {
+        maxPagesPerSession: 2,
+        sweepIntervalMs: 0,
+    })
+    const first = makeFakeBrowser({ connected: true })
+    const second = makeFakeBrowser({ connected: true })
+    const launched = stubLaunch(pool, [first, second])
+
+    const p1 = await pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' })
+    await p1.close()
+    expect(first._state.closeCalls).toBe(0)
+
+    const p2 = await pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' })
+    expect(first._state.closeCalls).toBe(0)
+    await p2.close()
+    await Promise.allSettled(Array.from((pool as any).pendingCloses.values()))
+
+    expect(first._state.closeCalls).toBe(1)
+    expect((pool as any).sessions.size).toBe(0)
+
+    const p3 = await pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' })
+    expect(launched).toHaveLength(2)
+    await closePageSafely(p3)
+    await pool.closeAll()
 })

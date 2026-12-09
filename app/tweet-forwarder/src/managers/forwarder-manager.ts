@@ -972,6 +972,7 @@ class ForwarderPools extends BaseCompatibleModel {
     private translationPassthroughCache = new Map<string, { value: boolean; at: number }>()
     private static readonly SUMMARY_CARD_NONRETRYABLE_COOLDOWN_MS = 30 * 60 * 1000
     private static readonly ARTICLE_NONRETRYABLE_COOLDOWN_MS = 10 * 60 * 1000
+    private static readonly ERROR_COUNTER_LIMIT = 2000
     private dispatchListener: (payload: unknown) => Promise<void>
     private shuttingDown = false
 
@@ -3119,7 +3120,15 @@ class ForwarderPools extends BaseCompatibleModel {
                         }
                         this.errorCounter.delete(errorCounterKey)
                     } else {
+                        this.errorCounter.delete(errorCounterKey)
                         this.errorCounter.set(errorCounterKey, errorCount)
+                        while (this.errorCounter.size > ForwarderPools.ERROR_COUNTER_LIMIT) {
+                            const oldestKey = this.errorCounter.keys().next().value
+                            if (oldestKey === undefined) {
+                                break
+                            }
+                            this.errorCounter.delete(oldestKey)
+                        }
                         log?.error(`Error count for ${cloned_article.a_id}: ${errorCount}`)
                     }
                 }
@@ -4846,10 +4855,12 @@ class ForwarderPools extends BaseCompatibleModel {
     private async flushDueSummaryCardQueues() {
         const now = Math.floor(Date.now() / 1000)
         let flushed = 0
-        // Drop digest state that ended more than a day ago so long-running
-        // processes do not accumulate (targetId, tag) entries forever.
+        // Drop digest state whose digest window and last tag event are more than
+        // a day old so non-burst hashtags do not accumulate forever.
         for (const [key, state] of this.tagDigestStates) {
-            if (state.digestUntil && state.digestUntil < now - 24 * 3600) {
+            const latestEventAt = state.events.reduce((max, event) => Math.max(max, event.timestamp), 0)
+            const lastActivityAt = Math.max(state.digestUntil || 0, latestEventAt)
+            if (lastActivityAt < now - 24 * 3600) {
                 this.tagDigestStates.delete(key)
             }
         }

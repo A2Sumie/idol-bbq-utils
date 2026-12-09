@@ -100,8 +100,8 @@ class YoutubeSpider extends BaseSpider {
         const { id } = result
         const _url = `${this.BASE_URL}@${id}`
 
-        if (!page) {
-            throw new Error('YouTube spider requires a Page instance')
+        if (!page && !config.cookieString?.trim()) {
+            throw new Error('YouTube spider requires a Page instance when cookieString is absent')
         }
 
         this.log?.info('Trying to grab videos and shorts.')
@@ -794,7 +794,7 @@ namespace YoutubeApiJsonParser {
      * @description grab videos and shorts from html
      */
     export async function grabArticles(
-        page: Page,
+        page: Page | undefined,
         url: string,
         options: GrabArticlesOptions = {},
     ): Promise<Array<YoutubeArticle>> {
@@ -806,7 +806,9 @@ namespace YoutubeApiJsonParser {
         // provided. Keep the fetch UA aligned with the browser profile.
         const cookieString = options.cookieString?.trim()
             ? options.cookieString
-            : getCookieString(await page.cookies(videosUrl, shortsUrl))
+            : page
+              ? getCookieString(await page.cookies(videosUrl, shortsUrl))
+              : ''
         const headers = {
             'accept-language': 'en-US,en;q=0.9',
             'user-agent': options.requestHeaders?.['user-agent'] || UserAgent.CHROME,

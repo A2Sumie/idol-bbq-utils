@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { Platform, type CrawlEngine, type TaskType, type TaskTypeResult } from '../types'
 import { Logger } from '@idol-bbq-utils/log'
 import { Page, type PageEvents } from 'puppeteer-core'
@@ -85,7 +86,17 @@ abstract class BaseSpider {
     static _VALID_URL: RegExp
     abstract BASE_URL: string
     NAME: string = 'Base Spider'
-    log?: Logger
+    private _baseLog?: Logger
+    private readonly _crawlLogStorage = new AsyncLocalStorage<Logger | undefined>()
+
+    get log(): Logger | undefined {
+        const active = this._crawlLogStorage.getStore()
+        return active !== undefined ? active : this._baseLog
+    }
+
+    set log(value: Logger | undefined) {
+        this._baseLog = value
+    }
 
     /**
      * Per-spider-instance cache for cross-crawl request budgets (rest ids, operation
@@ -137,12 +148,14 @@ abstract class BaseSpider {
             isStoredPremierePending?: (a_id: string) => Promise<boolean>
         },
     ): Promise<TaskTypeResult<T, Platform>> {
-        this.log = this.log?.child({ trace_id })
-        return this._crawl(url, page, {
-            task_type: 'article' as T,
-            crawl_engine: 'browser',
-            ...config,
-        })
+        const crawlLog = this._baseLog?.child({ trace_id })
+        return this._crawlLogStorage.run(crawlLog, () =>
+            this._crawl(url, page, {
+                task_type: 'article' as T,
+                crawl_engine: 'browser',
+                ...config,
+            }),
+        )
     }
 
     protected abstract _crawl<T extends TaskType>(
