@@ -115,13 +115,13 @@ update_yt_dlp
 
 echo "Refreshing gallery-dl toolchain..."
 ensure_tool_venv "$GALLERY_DL_VENV"
-"$BIN_DIR/uv" pip install --python "$GALLERY_DL_VENV/bin/python" --upgrade gallery-dl
+"$BIN_DIR/uv" pip install --python "$GALLERY_DL_VENV/bin/python" --only-binary :all: --upgrade gallery-dl
 ln -sf ../gallery-dl-venv/bin/gallery-dl "$BIN_DIR/gallery-dl"
 "$BIN_DIR/gallery-dl" --version
 
 echo "Refreshing biliup toolchain..."
 ensure_tool_venv "$BILIUP_VENV"
-"$BIN_DIR/uv" pip install --python "$BILIUP_VENV/bin/python" --upgrade "$BILIUP_PACKAGE"
+"$BIN_DIR/uv" pip install --python "$BILIUP_VENV/bin/python" --only-binary :all: --upgrade "$BILIUP_PACKAGE"
 YT_DLP_PY_PACKAGE="${YT_DLP_PY_PACKAGE:-https://github.com/yt-dlp/yt-dlp/archive/refs/tags/${YT_DLP_VERSION}.tar.gz}"
 "$BIN_DIR/uv" pip install --python "$BILIUP_VENV/bin/python" --upgrade "$YT_DLP_PY_PACKAGE"
 ln -sf ../biliup-venv/bin/biliup "$BIN_DIR/biliup"

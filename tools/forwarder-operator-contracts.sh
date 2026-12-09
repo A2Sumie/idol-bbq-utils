@@ -149,6 +149,8 @@ HELP
 
     require_contains "app/tweet-forwarder/update-media-tools.sh" 'BILIUP_PACKAGE="${BILIUP_PACKAGE:-biliup}"' \
         'upstream biliup package selector'
+    require_contains "app/tweet-forwarder/update-media-tools.sh" '--only-binary :all: --upgrade "$BILIUP_PACKAGE"' \
+        'biliup refresh refuses source builds without wheels'
     require_contains "app/tweet-forwarder/update-media-tools.sh" 'TOOL_PYTHON_VERSION="${TOOL_PYTHON_VERSION:-3.12}"' \
         'media tool Python 3.10+ selector'
     require_contains "app/tweet-forwarder/update-media-tools.sh" 'UV_PYTHON_INSTALL_DIR="${UV_PYTHON_INSTALL_DIR:-${TOOLS_DIR}/uv-python}"' \
