@@ -13,6 +13,8 @@ services:
         BUILD_DATE: ${IDOL_BBQ_BUILD_DATE:-unknown}
     # 为您的容器命名
     container_name: 'forwarder-new'
+    # Provide ample tmpfs /dev/shm so Chrome IPC and disposable caches stay off overlayfs.
+    shm_size: '2gb'
     # 直接使用主机的网络，完美解决访问主机 127.0.0.1 的问题
     network_mode: 'host'
     # Pass the host GPU through so Chrome renders with the real AMD driver (WebGL fingerprint
@@ -65,6 +67,8 @@ services:
       # (llvmpipe) instead of the SwiftShader headless marker device; RADV is too old for
       # Chrome 142 and hangs the GPU process, so Vulkan stays disabled.
       - BROWSER_EXTRA_ARGS=${BROWSER_EXTRA_ARGS:---ignore-gpu-blocklist --disable-features=Vulkan}
+      # Keep Mesa shader cache on tmpfs so 40-char SHA-1 probes do not churn overlayfs dentries.
+      - MESA_SHADER_CACHE_DIR=${MESA_SHADER_CACHE_DIR:-/dev/shm/mesa-shader-cache}
       # Optional live-player schedule webhook sink for extracted time-event candidates.
       - LIVE_PLAYER_SCHEDULE_WEBHOOK_URL=${LIVE_PLAYER_SCHEDULE_WEBHOOK_URL:-}
       - LIVE_PLAYER_SCHEDULE_WEBHOOK_API_KEY=${LIVE_PLAYER_SCHEDULE_WEBHOOK_API_KEY:-}

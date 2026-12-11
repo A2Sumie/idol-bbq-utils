@@ -1,3 +1,4 @@
+import fs from 'fs'
 import path from 'path'
 import puppeteer, { Browser, Page } from 'puppeteer-core'
 import { Logger } from '@idol-bbq-utils/log'
@@ -64,14 +65,52 @@ const DEFAULT_IDLE_TTL_MS = 8 * 60 * 1000
 const DEFAULT_MAX_SESSION_AGE_MS = 2 * 60 * 60 * 1000
 const DEFAULT_MAX_PAGES_PER_SESSION = 100
 const DEFAULT_SWEEP_INTERVAL_MS = 60 * 1000
+const MIN_DEV_SHM_BYTES = 256 * 1024 * 1024
+const DEFAULT_CHROME_DISK_CACHE_SIZE_BYTES = 128 * 1024 * 1024
 const BASE_DISABLED_FEATURES = ['Translate', 'BackForwardCache', 'AcceptCHFrame', 'MediaRouter']
 
 function sanitizeSessionId(value?: string) {
     return (value || 'default').replace(/[^a-zA-Z0-9._-]+/g, '-').replace(/^-+|-+$/g, '') || 'default'
 }
 
+export function getDevShmSizeBytes(shmPath = '/dev/shm'): number | undefined {
+    try {
+        const stat = fs.statfsSync(shmPath)
+        const bytes = Number(stat.bsize) * Number(stat.blocks)
+        return Number.isFinite(bytes) && bytes > 0 ? bytes : undefined
+    } catch {
+        return undefined
+    }
+}
+
+export function shouldDisableDevShmUsage(
+    options: {
+        envValue?: string
+        platform?: NodeJS.Platform
+        shmSizeBytes?: number
+    } = {},
+): boolean {
+    const envValue = 'envValue' in options ? options.envValue : process.env.BROWSER_DISABLE_DEV_SHM_USAGE
+    const raw = (envValue ?? '').trim().toLowerCase()
+    if (raw === '1' || raw === 'true' || raw === 'yes') {
+        return true
+    }
+    if (raw === '0' || raw === 'false' || raw === 'no') {
+        return false
+    }
+    const platform = options.platform ?? process.platform
+    if (platform !== 'linux') {
+        return false
+    }
+    const shmSizeBytes = 'shmSizeBytes' in options ? options.shmSizeBytes : getDevShmSizeBytes()
+    return shmSizeBytes === undefined || shmSizeBytes < MIN_DEV_SHM_BYTES
+}
+
 export function buildChromeLaunchArgs(options: {
     noSandbox?: boolean
+    disableDevShmUsage?: boolean
+    diskCacheDir?: string
+    diskCacheSizeBytes?: number
     lang?: string
     windowSize: { width: number; height: number }
     extraArgs?: string[]
@@ -102,10 +141,17 @@ export function buildChromeLaunchArgs(options: {
         passthroughExtraArgs.push(arg)
     }
 
+    const hasExtraDiskCacheDir = passthroughExtraArgs.some((arg) => arg.startsWith('--disk-cache-dir='))
+    const hasExtraDiskCacheSize = passthroughExtraArgs.some((arg) => arg.startsWith('--disk-cache-size='))
+
     return [
         options.noSandbox ? '--no-sandbox' : '',
         options.noSandbox ? '--disable-setuid-sandbox' : '',
-        '--disable-dev-shm-usage',
+        options.disableDevShmUsage ? '--disable-dev-shm-usage' : '',
+        options.diskCacheDir && !hasExtraDiskCacheDir ? `--disk-cache-dir=${options.diskCacheDir}` : '',
+        options.diskCacheDir && options.diskCacheSizeBytes && options.diskCacheSizeBytes > 0 && !hasExtraDiskCacheSize
+            ? `--disk-cache-size=${options.diskCacheSizeBytes}`
+            : '',
         '--disable-blink-features=AutomationControlled',
         `--disable-features=${disabledFeatures.join(',')}`,
         '--disable-crash-reporter',
@@ -437,9 +483,7 @@ export class BrowserSessionPool {
         // so concurrent callers coalesce instead of launching duplicate browsers).
         const backoffUntil = this.evictionBackoff.get(sessionKey)
         const shouldWaitBackoff =
-            backoffUntil &&
-            backoffUntil > Date.now() &&
-            (this.enforceBackoffInTest || process.env.NODE_ENV !== 'test')
+            backoffUntil && backoffUntil > Date.now() && (this.enforceBackoffInTest || process.env.NODE_ENV !== 'test')
         if (shouldWaitBackoff) {
             await this.waitForBackoff(Math.min(backoffUntil - Date.now(), this.evictionBackoffMs))
         }
@@ -562,19 +606,31 @@ export class BrowserSessionPool {
         }
     }
 
-    private async launchBrowser(
-        browserMode: BrowserMode,
-        userDataDir: string,
-        profile: BrowserProfileConfig,
-    ) {
+    private async launchBrowser(browserMode: BrowserMode, userDataDir: string, profile: BrowserProfileConfig) {
         const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH
         const lang = process.env.BROWSER_LANG || 'ja-JP'
         const extraArgs = (process.env.BROWSER_EXTRA_ARGS || '')
             .split(/\s+/)
             .map((arg) => arg.trim())
             .filter(Boolean)
+        const shmSizeBytes = process.platform === 'linux' ? getDevShmSizeBytes() : undefined
+        const disableDevShmUsage = shouldDisableDevShmUsage({ shmSizeBytes })
+        const useShmDiskCache =
+            process.platform === 'linux' &&
+            !disableDevShmUsage &&
+            shmSizeBytes !== undefined &&
+            shmSizeBytes >= MIN_DEV_SHM_BYTES
+        const diskCacheDir = useShmDiskCache
+            ? path.join('/dev/shm/chrome-cache', path.basename(userDataDir))
+            : undefined
+        if (diskCacheDir) {
+            ensureDirectoryExists(diskCacheDir)
+        }
         const args = buildChromeLaunchArgs({
             noSandbox: Boolean(process.env.NO_SANDBOX),
+            disableDevShmUsage,
+            diskCacheDir,
+            diskCacheSizeBytes: diskCacheDir ? DEFAULT_CHROME_DISK_CACHE_SIZE_BYTES : undefined,
             lang,
             windowSize: profile.windowSize,
             extraArgs,

@@ -2,7 +2,12 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { BrowserSessionPool, buildChromeLaunchArgs, closePageSafely } from './browser-session-pool'
+import {
+    BrowserSessionPool,
+    buildChromeLaunchArgs,
+    closePageSafely,
+    shouldDisableDevShmUsage,
+} from './browser-session-pool'
 
 const originalProfileDir = process.env.BROWSER_PROFILE_DIR
 const tmpRoots = new Set<string>()
@@ -195,9 +200,9 @@ test('BrowserSessionPool surfaces the error when every relaunch keeps failing to
         })
     stubLaunch(pool, [makeBroken(), makeBroken(), makeBroken()])
 
-    await expect(
-        pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' }),
-    ).rejects.toThrow('Connection closed')
+    await expect(pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' })).rejects.toThrow(
+        'Connection closed',
+    )
 })
 
 test('BrowserSessionPool evicts a session when the browser disconnects', async () => {
@@ -281,9 +286,9 @@ test('BrowserSessionPool keeps the browser pooled but closes the page when profi
     })
     const launched = stubLaunch(pool, [browser])
 
-    await expect(
-        pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' }),
-    ).rejects.toThrow('profile boom')
+    await expect(pool.createPage({ session_profile: 'x-main', browser_mode: 'headed-xvfb' })).rejects.toThrow(
+        'profile boom',
+    )
 
     expect(pageClosed).toBe(1)
     // A profile-apply failure does not mean the browser is dead, so it stays pooled.
@@ -306,6 +311,48 @@ test('buildChromeLaunchArgs merges duplicate --disable-features flags and disabl
     expect(args).toContain('--ignore-gpu-blocklist')
     expect(args).toContain('--disable-crash-reporter')
     expect(args).toContain('--no-crash-upload')
+    expect(args).not.toContain('--disable-dev-shm-usage')
+})
+
+test('shouldDisableDevShmUsage only falls back to --disable-dev-shm-usage on constrained Linux /dev/shm', () => {
+    expect(shouldDisableDevShmUsage({ envValue: '', platform: 'linux', shmSizeBytes: 64 * 1024 * 1024 })).toBe(true)
+    expect(shouldDisableDevShmUsage({ envValue: '', platform: 'linux', shmSizeBytes: undefined })).toBe(true)
+    expect(shouldDisableDevShmUsage({ envValue: '', platform: 'linux', shmSizeBytes: 2 * 1024 * 1024 * 1024 })).toBe(
+        false,
+    )
+    expect(shouldDisableDevShmUsage({ envValue: '', platform: 'darwin', shmSizeBytes: 64 * 1024 * 1024 })).toBe(false)
+    expect(shouldDisableDevShmUsage({ envValue: '1', platform: 'linux', shmSizeBytes: 2 * 1024 * 1024 * 1024 })).toBe(
+        true,
+    )
+    expect(shouldDisableDevShmUsage({ envValue: '0', platform: 'linux', shmSizeBytes: 64 * 1024 * 1024 })).toBe(false)
+})
+
+test('buildChromeLaunchArgs wires --disable-dev-shm-usage and tmpfs disk cache flags without clobbering overrides', () => {
+    const withShm = buildChromeLaunchArgs({
+        disableDevShmUsage: false,
+        diskCacheDir: '/dev/shm/chrome-cache/x-main-headed-xvfb',
+        diskCacheSizeBytes: 128 * 1024 * 1024,
+        windowSize: { width: 1280, height: 800 },
+    })
+    expect(withShm).not.toContain('--disable-dev-shm-usage')
+    expect(withShm).toContain('--disk-cache-dir=/dev/shm/chrome-cache/x-main-headed-xvfb')
+    expect(withShm).toContain('--disk-cache-size=134217728')
+
+    const fallback = buildChromeLaunchArgs({
+        disableDevShmUsage: true,
+        windowSize: { width: 1280, height: 800 },
+    })
+    expect(fallback).toContain('--disable-dev-shm-usage')
+
+    const overridden = buildChromeLaunchArgs({
+        disableDevShmUsage: false,
+        diskCacheDir: '/dev/shm/chrome-cache/x-main-headed-xvfb',
+        diskCacheSizeBytes: 128 * 1024 * 1024,
+        windowSize: { width: 1280, height: 800 },
+        extraArgs: ['--disk-cache-dir=/custom/cache', '--disk-cache-size=67108864'],
+    })
+    expect(overridden.filter((arg) => arg.startsWith('--disk-cache-dir='))).toEqual(['--disk-cache-dir=/custom/cache'])
+    expect(overridden.filter((arg) => arg.startsWith('--disk-cache-size='))).toEqual(['--disk-cache-size=67108864'])
 })
 
 test('BrowserSessionPool serializes concurrent callers across eviction backoff without double launching', async () => {
