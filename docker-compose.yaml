@@ -68,7 +68,9 @@ services:
       # Chrome 142 and hangs the GPU process, so Vulkan stays disabled.
       - BROWSER_EXTRA_ARGS=${BROWSER_EXTRA_ARGS:---ignore-gpu-blocklist --disable-features=Vulkan}
       # Keep Mesa shader cache on tmpfs so 40-char SHA-1 probes do not churn overlayfs dentries.
+      # Mesa 22.x (Debian Bookworm) reads MESA_GLSL_CACHE_DIR; Mesa 23.1+ reads MESA_SHADER_CACHE_DIR.
       - MESA_SHADER_CACHE_DIR=${MESA_SHADER_CACHE_DIR:-/dev/shm/mesa-shader-cache}
+      - MESA_GLSL_CACHE_DIR=${MESA_GLSL_CACHE_DIR:-/dev/shm/mesa-shader-cache}
       # Optional live-player schedule webhook sink for extracted time-event candidates.
       - LIVE_PLAYER_SCHEDULE_WEBHOOK_URL=${LIVE_PLAYER_SCHEDULE_WEBHOOK_URL:-}
       - LIVE_PLAYER_SCHEDULE_WEBHOOK_API_KEY=${LIVE_PLAYER_SCHEDULE_WEBHOOK_API_KEY:-}

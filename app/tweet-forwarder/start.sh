@@ -328,9 +328,11 @@ if [ "$runtime_mode" = "online" ] && [ "$outbound_send_mode" = "capture" ]; then
 fi
 
 mkdir -p /tmp/tweet-forwarder /tmp/tweet-forwarder/logs /tmp/tweet-forwarder/media "$BROWSER_PROFILE_DIR"
-if [ -n "${MESA_SHADER_CACHE_DIR:-}" ]; then
-    mkdir -p "$MESA_SHADER_CACHE_DIR" 2>/dev/null || true
-fi
+for mesa_cache_dir in "${MESA_SHADER_CACHE_DIR:-}" "${MESA_GLSL_CACHE_DIR:-}"; do
+    if [ -n "$mesa_cache_dir" ]; then
+        mkdir -p "$mesa_cache_dir" 2>/dev/null || true
+    fi
+done
 
 if [ "$runtime_mode" = "offline" ]; then
     echo "IDOL_BBQ_RUNTIME_MODE=offline: skipping media refresh, database migration, and application startup."

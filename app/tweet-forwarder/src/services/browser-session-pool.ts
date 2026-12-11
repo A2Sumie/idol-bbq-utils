@@ -106,6 +106,10 @@ export function shouldDisableDevShmUsage(
     return shmSizeBytes === undefined || shmSizeBytes < MIN_DEV_SHM_BYTES
 }
 
+export function buildChromeIgnoreDefaultArgs(disableDevShmUsage: boolean): string[] {
+    return disableDevShmUsage ? ['--enable-automation'] : ['--enable-automation', '--disable-dev-shm-usage']
+}
+
 export function buildChromeLaunchArgs(options: {
     noSandbox?: boolean
     disableDevShmUsage?: boolean
@@ -614,7 +618,8 @@ export class BrowserSessionPool {
             .map((arg) => arg.trim())
             .filter(Boolean)
         const shmSizeBytes = process.platform === 'linux' ? getDevShmSizeBytes() : undefined
-        const disableDevShmUsage = shouldDisableDevShmUsage({ shmSizeBytes })
+        const disableDevShmUsage =
+            shouldDisableDevShmUsage({ shmSizeBytes }) || extraArgs.includes('--disable-dev-shm-usage')
         const useShmDiskCache =
             process.platform === 'linux' &&
             !disableDevShmUsage &&
@@ -643,7 +648,7 @@ export class BrowserSessionPool {
             handleSIGTERM: false,
             args,
             defaultViewport: null,
-            ignoreDefaultArgs: ['--enable-automation'],
+            ignoreDefaultArgs: buildChromeIgnoreDefaultArgs(disableDevShmUsage),
             userDataDir,
             ...(executablePath ? { executablePath } : { channel: 'chrome' as const }),
         })

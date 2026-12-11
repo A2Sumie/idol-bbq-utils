@@ -4,6 +4,7 @@ import os from 'os'
 import path from 'path'
 import {
     BrowserSessionPool,
+    buildChromeIgnoreDefaultArgs,
     buildChromeLaunchArgs,
     closePageSafely,
     shouldDisableDevShmUsage,
@@ -353,6 +354,11 @@ test('buildChromeLaunchArgs wires --disable-dev-shm-usage and tmpfs disk cache f
     })
     expect(overridden.filter((arg) => arg.startsWith('--disk-cache-dir='))).toEqual(['--disk-cache-dir=/custom/cache'])
     expect(overridden.filter((arg) => arg.startsWith('--disk-cache-size='))).toEqual(['--disk-cache-size=67108864'])
+})
+
+test('buildChromeIgnoreDefaultArgs strips Puppeteer default --disable-dev-shm-usage when shm is enabled', () => {
+    expect(buildChromeIgnoreDefaultArgs(false)).toEqual(['--enable-automation', '--disable-dev-shm-usage'])
+    expect(buildChromeIgnoreDefaultArgs(true)).toEqual(['--enable-automation'])
 })
 
 test('BrowserSessionPool serializes concurrent callers across eviction backoff without double launching', async () => {
